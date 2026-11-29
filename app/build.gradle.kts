@@ -156,6 +156,7 @@ val apkSuffix = when {
 }
 
 android {
+    // maintained by Deepak (deepuyrf-blip)
     namespace = "ai.antigem"
     compileSdk = 37
     compileSdkMinor = 1
