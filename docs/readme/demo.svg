@@ -19,8 +19,8 @@
 
   <!-- left: title block -->
   <g transform="translate(70,150)">
-    <rect x="0" y="-46" width="132" height="30" rx="15" fill="#7c5cff" opacity="0.18"/>
-    <text x="16" y="-25" font-family="Inter,Segoe UI,sans-serif" font-size="14" fill="#b9a9ff" letter-spacing="1.2">BY DEEPAK</text>
+    <rect x="0" y="-86" width="132" height="30" rx="15" fill="#7c5cff" opacity="0.18"/>
+    <text x="16" y="-65" font-family="Inter,Segoe UI,sans-serif" font-size="14" fill="#b9a9ff" letter-spacing="1.2">BY DEEPAK</text>
 
     <text x="0" y="14" font-family="Inter,Segoe UI,sans-serif" font-size="60" font-weight="800" fill="#ffffff">AntiGem</text>
     <text x="0" y="52" font-family="Inter,Segoe UI,sans-serif" font-size="21" fill="#8f8fb0">A gem that defies gravity.</text>
