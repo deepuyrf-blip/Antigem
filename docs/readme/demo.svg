@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0b14"/><stop offset="55%" stop-color="#12121f"/><stop offset="100%" stop-color="#1a1030"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7c5cff"/><stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="phone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#161624"/><stop offset="100%" stop-color="#0d0d16"/>
+    </linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="26" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="soft"><feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#000" flood-opacity="0.55"/></filter>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="1010" cy="90" r="190" fill="#7c5cff" opacity="0.13" filter="url(#glow)"/>
+  <circle cx="150" cy="560" r="170" fill="#22d3ee" opacity="0.10" filter="url(#glow)"/>
+
+  <!-- left: title block -->
+  <g transform="translate(70,150)">
+    <rect x="0" y="-46" width="132" height="30" rx="15" fill="#7c5cff" opacity="0.18"/>
+    <text x="16" y="-25" font-family="Inter,Segoe UI,sans-serif" font-size="14" fill="#b9a9ff" letter-spacing="1.2">BY DEEPAK</text>
+
+    <text x="0" y="14" font-family="Inter,Segoe UI,sans-serif" font-size="60" font-weight="800" fill="#ffffff">AntiGem</text>
+    <text x="0" y="52" font-family="Inter,Segoe UI,sans-serif" font-size="21" fill="#8f8fb0">A gem that defies gravity.</text>
+
+    <text x="0" y="104" font-family="Inter,Segoe UI,sans-serif" font-size="17" fill="#c9c9de">AI coding workspace for Android</text>
+    <text x="0" y="132" font-family="Inter,Segoe UI,sans-serif" font-size="17" fill="#c9c9de">Antigravity · Claude Code · Codex · OpenCode</text>
+    <text x="0" y="160" font-family="Inter,Segoe UI,sans-serif" font-size="17" fill="#c9c9de">Real Linux terminal · code editor · Git</text>
+
+    <g transform="translate(0,205)">
+      <rect width="176" height="42" rx="10" fill="url(#accent)"/>
+      <text x="26" y="27" font-family="Inter,Segoe UI,sans-serif" font-size="15" font-weight="700" fill="#0b0b14">Download APK</text>
+      <rect x="192" y="0" width="150" height="42" rx="10" fill="none" stroke="#3a3a55" stroke-width="1.5"/>
+      <text x="222" y="27" font-family="Inter,Segoe UI,sans-serif" font-size="15" fill="#d6d6ea">GPL-3.0</text>
+    </g>
+  </g>
+
+  <!-- right: phone -->
+  <g transform="translate(720,60)" filter="url(#soft)">
+    <rect width="392" height="510" rx="38" fill="url(#phone)" stroke="#2b2b44" stroke-width="1.5"/>
+    <rect x="14" y="14" width="364" height="482" rx="28" fill="#0a0a12"/>
+    <rect x="160" y="26" width="72" height="9" rx="4.5" fill="#23233a"/>
+
+    <!-- header -->
+    <text x="34" y="72" font-family="Inter,Segoe UI,sans-serif" font-size="17" font-weight="700" fill="#ffffff">AntiGem</text>
+    <circle cx="330" cy="66" r="5" fill="#22c55e"/>
+    <text x="286" y="71" font-family="Inter,Segoe UI,sans-serif" font-size="12" fill="#7f7f9c">online</text>
+    <line x1="14" y1="88" x2="378" y2="88" stroke="#1d1d2e" stroke-width="1"/>
+
+    <!-- agent chips -->
+    <g font-family="Inter,Segoe UI,sans-serif" font-size="11.5">
+      <rect x="30" y="104" width="92" height="26" rx="13" fill="#7c5cff" opacity="0.20"/>
+      <text x="44" y="121" fill="#c3b5ff">Claude Code</text>
+      <rect x="130" y="104" width="70" height="26" rx="13" fill="#22d3ee" opacity="0.16"/>
+      <text x="146" y="121" fill="#a5eefb">Codex</text>
+      <rect x="208" y="104" width="88" height="26" rx="13" fill="#f59e0b" opacity="0.16"/>
+      <text x="222" y="121" fill="#f6cf8a">OpenCode</text>
+    </g>
+
+    <!-- chat bubble user -->
+    <rect x="150" y="150" width="212" height="52" rx="14" fill="#262640"/>
+    <text x="166" y="172" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" fill="#dcdcf0">Add a health endpoint and</text>
+    <text x="166" y="190" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" fill="#dcdcf0">a test for it</text>
+
+    <!-- chat bubble agent -->
+    <rect x="30" y="216" width="240" height="76" rx="14" fill="#141422" stroke="#26263c" stroke-width="1"/>
+    <text x="46" y="240" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" fill="#9d9db8">Editing 2 files…</text>
+    <text x="46" y="260" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#6ee7b7">+ GET /health</text>
+    <text x="46" y="278" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#6ee7b7">+ test_health_ok()</text>
+
+    <!-- code card -->
+    <rect x="30" y="306" width="332" height="112" rx="12" fill="#0e0e18" stroke="#22223a" stroke-width="1"/>
+    <text x="46" y="328" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#7c8cff">app.py</text>
+    <text x="46" y="350" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#8b8ba7">@app.get("/health")</text>
+    <text x="46" y="370" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#8b8ba7">def health():</text>
+    <text x="46" y="390" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#6ee7b7">    return {"ok": True}</text>
+
+    <!-- terminal -->
+    <rect x="30" y="430" width="332" height="46" rx="10" fill="#07110c" stroke="#1b3a28" stroke-width="1"/>
+    <text x="46" y="458" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#4ade80">$ ./gradlew assembleRelease</text>
+  </g>
+</svg>

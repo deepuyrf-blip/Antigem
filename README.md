@@ -8,6 +8,11 @@
 
 **An AI coding workspace for Android: Antigravity, Claude Code, OpenCode and Codex agents, a real Linux terminal, a code editor and a browser the agent can control, all in one app.**
 
+
+<div align="center">
+  <img src="docs/readme/demo.svg" alt="AntiGem — AI coding workspace for Android, by Deepak" width="860">
+</div>
+
 > **Maintained by Deepak** ([@deepuyrf-blip](https://github.com/deepuyrf-blip)). This repository is a maintained build of AntiGem; the original project is [SantoshKurmi/antigem](https://github.com/SantoshKurmi/antigem), released under GPL-3.0. All credit for the original design and code goes to its author.
 
 
