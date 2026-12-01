@@ -102,7 +102,7 @@ fun ModelSelectorBottomSheet(
         if (groups.isEmpty()) {
             listOf(AgySection(null, families))
         } else {
-            val byGroup = families.groupBy { AgyQuotaGroups.groupOf(it.variants.first().model, groups, overrides)?.id }
+            val byGroup = families.groupBy { AgyQuotaGroups.groupOf(it.variants.first().model, groups, overrides)?.id ?: "other" }
             groups.mapNotNull { g -> byGroup[g.id]?.let { AgySection(g, it) } } +
                 listOfNotNull(byGroup[null]?.let { AgySection(null, it) })
         }

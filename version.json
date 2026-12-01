@@ -1,6 +1,6 @@
 {
-  "version_code": 149,
-  "version_name": "2.0.5",
+  "version_code": 142,
+  "version_name": "2.0.10",
   "min_supported_version_code": 2,
   "changelog": [
     "Added Private Space: an encrypted page for passwords, API keys, 2FA codes and private notes that AI agents can't read. Open it with a master password, fingerprint or PIN, and make encrypted backups",
