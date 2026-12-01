@@ -89,11 +89,18 @@
   ],
   "is_critical": false,
   "beta": {
-    "version_code": 150,
-    "version_name": "2.0.6-beta.1",
+    "version_code": 152,
+    "version_name": "2.0.6-beta.3",
     "changelog": [
-      "Added App Text Size in Settings → Appearance: make the app's own text (settings, lists, menus, dialogs) smaller or bigger without changing other apps. Chat messages keep their own size from Chat Text Scaling. Apply restarts the screen once",
-      "The IDE's code editor now remembers your pinch zoom: it stays when you switch files or pages, and after restarting the app"
+      "Added On-device models: chat offline with a model that runs on this phone's GPU (Termux mode). Download the runtime and a model in Settings → On-device. Models that can see images can read attached pictures",
+      "Added Two-finger tap: tap anywhere with two fingers to open or close the page overview. Turn it on or off in Settings → Appearance → Floating App Switcher",
+      "Added a Close all button to the terminal's sessions drawer",
+      "@ file mentions in the chat now insert the path relative to the project instead of the full path, only start at the beginning of the text or after a space (no more popups on email addresses), work anywhere in the text and keep the text after the cursor",
+      "The floating switcher can no longer be dragged behind the status bar, where it couldn't be grabbed again",
+      "The Uninstall Protection description now explains that some phone makers' launchers can still uninstall the app",
+      "Fixed switching between Antigravity cloud accounts",
+      "Fixed a rare Antigravity \"missing CSRF\" error",
+      "Fixed crashes when selecting text (smart text selection is turned off for now)"
     ]
   }
 }
