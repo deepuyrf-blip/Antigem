@@ -2015,37 +2015,82 @@ private fun AppearanceSubScreen(
             border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-                    .toggleRowSemantics(showMessageStats, onToggleShowMessageStats),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = L.settings.dialog.showMessageStats,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = L.settings.dialog.tokenCountsCachePercentageAndTime,
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .toggleRowSemantics(showMessageStats, onToggleShowMessageStats),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = L.settings.dialog.showMessageStats,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = L.settings.dialog.tokenCountsCachePercentageAndTime,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                    Switch(
+                        checked = showMessageStats,
+                        modifier = Modifier.mergedIntoRow(),
+                        onCheckedChange = onToggleShowMessageStats,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = ClaudeTerracotta
+                        )
                     )
                 }
-                Switch(
-                    checked = showMessageStats,
-                    modifier = Modifier.mergedIntoRow(),
-                    onCheckedChange = onToggleShowMessageStats,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = ClaudeTerracotta
-                    )
+
+                // the reply's cost in those stats too (off by default; the details sheet always has it). Part of the
+                // stats: greyed out while they are off
+                val showReplyCost by ai.antigem.data.preferences.ReplyCostSetting.show.collectAsState()
+                val setReplyCost: (Boolean) -> Unit = { ai.antigem.data.preferences.ReplyCostSetting.set(it) }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (showMessageStats) 1f else 0.45f)
+                        .padding(start = 28.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
+                        .toggleRowSemantics(showReplyCost, setReplyCost, enabled = showMessageStats),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = L.settings.dialog.showReplyCost,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = L.settings.dialog.whatEachReplyCostWhenTheAgent,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                    Switch(
+                        checked = showReplyCost,
+                        enabled = showMessageStats,
+                        modifier = Modifier.mergedIntoRow(),
+                        onCheckedChange = setReplyCost,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = ClaudeTerracotta
+                        )
+                    )
+                }
             }
         }
 
@@ -2202,6 +2247,8 @@ private fun AppearanceSubScreen(
                                 }
                             }
                         }
+                        // a short last row keeps the same cell width
+                        repeat(4 - rowIcons.size) { Spacer(modifier = Modifier.weight(1f)) }
                     }
                 }
 
@@ -2743,7 +2790,7 @@ private fun ChatHeaderIconsCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             Spacer(modifier = Modifier.height(10.dp))
 
-            val allAvailable = listOf("newchat", "ide", "terminal", "browser", "notes", "files", "run")
+            val allAvailable = listOf("newchat", "ide", "terminal", "browser", "notes", "files", "run", "more")
             val currentItems = items.filter { it in allAvailable }
             val displayedList = currentItems + allAvailable.filterNot { currentItems.contains(it) }
 
@@ -2757,6 +2804,7 @@ private fun ChatHeaderIconsCard(
                     "notes" -> L.common.notesToDos
                     "files" -> L.settings.dialog.filesFileExplorer
                     "run" -> L.settings.dialog.runBuildRunCommands
+                    "more" -> L.settings.dialog.chatMenuHeaderItem
                     else -> itemId
                 }
                 val itemIcon = when (itemId) {
@@ -2767,6 +2815,7 @@ private fun ChatHeaderIconsCard(
                     "notes" -> Icons.Outlined.EditNote
                     "files" -> Icons.Outlined.FolderOpen
                     "run" -> Icons.Outlined.PlayCircle
+                    "more" -> Icons.Default.MoreVert
                     else -> Icons.Outlined.AddComment
                 }
 
@@ -3538,7 +3587,7 @@ private fun McpSubScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Icon(imageVector = Icons.Default.Build, contentDescription = null, tint = ClaudeTerracotta, modifier = Modifier.size(14.dp))
                                         Text(
-                                            text = L.settings.dialog.toolscountDiscoveredToolValue(server.tools.size, if (server.tools.size > 1) "s" else ""),
+                                            text = L.settings.dialog.discoveredTools(server.tools.size),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -4626,6 +4675,32 @@ private fun TerminalSubScreen(
                         checked = sessionPillEnabled,
                         modifier = Modifier.mergedIntoRow(),
                         onCheckedChange = { enabled -> coroutineScope.launch { terminalPrefs.saveTerminalSessionPillEnabled(enabled) } },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = ClaudeTerracotta
+                        )
+                    )
+                }
+
+                // The theme's wallpaper (or the user's picture) behind the terminal's text
+                Row(
+                    modifier = Modifier.fillMaxWidth().toggleRowSemantics(ai.antigem.theme.ChatWallpaper.inTerminal, { ai.antigem.theme.ChatWallpaper.changeInTerminal(it) }),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(L.settings.dialog.wallpaperInTheTerminal, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = L.settings.dialog.theThemesWallpaperOrYourPicture,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                    Switch(
+                        checked = ai.antigem.theme.ChatWallpaper.inTerminal,
+                        modifier = Modifier.mergedIntoRow(),
+                        onCheckedChange = { ai.antigem.theme.ChatWallpaper.changeInTerminal(it) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = ClaudeTerracotta

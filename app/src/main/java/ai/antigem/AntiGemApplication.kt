@@ -103,12 +103,16 @@ class AntiGemApplication : Application(), coil.ImageLoaderFactory, androidx.work
         if (ai.antigem.crash.CrashHandler.isCrashProcess(this)) return
         // loads the saved server addresses, Remote mode and the SSH key into memory before anything connects
         ai.antigem.data.preferences.AuthPreferences(this)
+        // whether replies show their cost (Settings → Appearance), from the prefs file just read
+        ai.antigem.data.preferences.ReplyCostSetting.init(this)
         // how the app talks to the Antigravity hub: gRPC, or its WebSocket once gRPC is gone (saved mode, default AUTO)
         ai.antigem.data.remote.core.hubws.HubTransport.init(this)
         // where chat pictures that arrive as data are kept as files (its trim runs in the background)
         ai.antigem.data.media.InlineMediaStore.init(this)
         // the chosen light / dark themes and the custom ones, before the first screen draws
         ai.antigem.theme.ThemeManager.init(this)
+        // the chat wallpaper choice (the user's picture, if any, loads in the background)
+        ai.antigem.theme.ChatWallpaper.init(this)
         // the app language (Settings → Language), from its cache, before the first screen draws
         ai.antigem.i18n.LanguageManager.init(this)
         UpdateCheckWorker.schedule(this)

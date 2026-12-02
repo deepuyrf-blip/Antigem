@@ -139,12 +139,15 @@ class MainActivity : ComponentActivity() {
         // temporary video / attachment / share copies left from earlier runs
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { ai.antigem.data.files.CacheJanitor.trimAll(applicationContext, force = true) }
         resetTerminalLauncherOnce()
+        ai.antigem.data.preferences.TerminalLauncherManager.restoreTerminalActivity(this)
         // the Network Interceptor's on/off switch (its page, MCP presets and switcher item follow it)
         ai.antigem.data.netcap.NetcapFeature.init(this)
         ai.antigem.data.remote.AndroidLocalBridgeServer.instance.start(this)
         ai.antigem.data.jarvis.JarvisController.attach(application, chatViewModel)
         // Jarvis over other apps (Settings → Jarvis → Screen & look → Float over other apps)
         ai.antigem.ui.jarvis.JarvisFloating.attach(this)
+        // the pet over other apps (Settings → Pets → Outside AntiGem)
+        ai.antigem.ui.components.pet.PetFloating.attach(this, chatViewModel)
         ai.antigem.data.agent.ChatCompletionMonitor.start(application, chatViewModel)
         ai.antigem.data.memory.MemorySync.start(chatViewModel)
         handleIncomingFileIntent(intent)
@@ -299,6 +302,9 @@ class MainActivity : ComponentActivity() {
                 .collectAsState(initial = switcherPrefs.getPageOverviewModeSync())
             val pageOverviewKeepScroll by switcherPrefs.pageOverviewKeepScroll
                 .collectAsState(initial = switcherPrefs.getPageOverviewKeepScrollSync())
+            // off: the pills only keep above the keyboard, not above the chat's input box (Settings → Appearance)
+            val switcherKeepAboveInput by switcherPrefs.floatingSwitcherKeepAboveInput
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherKeepAboveInputSync())
             val switcherTapOpensOverview = pageOverviewMode == "SWITCHER"
             val overviewPillEnabled = pageOverviewMode == "OWN_PILL"
             val floatingSwitcherScale by switcherPrefs.floatingSwitcherScale
@@ -327,6 +333,8 @@ class MainActivity : ComponentActivity() {
             var appUpdateCheckDone by remember { mutableStateOf(false) }
             // beta updates turned off by themselves with this stable version: told once, after the app's update dialog
             var showBetaOffNotice by remember { mutableStateOf(ai.antigem.data.updater.BetaUpdates.offNoticeDue(this@MainActivity)) }
+            // the settings file was found damaged and rebuilt (AuthPreferences.rebuildSettings): told once, after the update notices
+            val settingsResetNotice by ai.antigem.data.preferences.AuthPreferences.settingsResetNotice.collectAsState()
 
             LaunchedEffect(Unit) {
                 updateManager.checkForUpdates().onSuccess { info ->
@@ -940,7 +948,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenOverview = togglePageOverview,
                                     // the chat stays composed (moved off-screen) under other screens: use it only when shown
                                     bottomAreaTopPx = {
-                                        if (currentViewMode == AppViewMode.CHAT) chatBottomAreaTop.value else null
+                                        if (currentViewMode == AppViewMode.CHAT && switcherKeepAboveInput) chatBottomAreaTop.value else null
                                     },
                                     onNavigateToChat = {
                                         previousViewMode = currentViewMode
@@ -996,7 +1004,7 @@ class MainActivity : ComponentActivity() {
                                         tapOpensOverview = true,
                                         onOpenOverview = togglePageOverview,
                                         bottomAreaTopPx = {
-                                            if (currentViewMode == AppViewMode.CHAT) chatBottomAreaTop.value else null
+                                            if (currentViewMode == AppViewMode.CHAT && switcherKeepAboveInput) chatBottomAreaTop.value else null
                                         },
                                         // it never opens the icon panel
                                         onNavigateToChat = {},
@@ -1120,14 +1128,29 @@ class MainActivity : ComponentActivity() {
                                     })
                                 }
 
+                                // The settings file was damaged and rebuilt (once, after the update notices)
+                                if (settingsResetNotice && appUpdateCheckDone && pendingUpdateInfo == null && !showBetaOffNotice) {
+                                    ai.antigem.ui.components.SettingsResetNoticeDialog(onDismiss = {
+                                        chatViewModel.authPreferences.dismissSettingsResetNotice()
+                                    })
+                                }
+
                                 // A newer version of the community language on screen (never together with the app's)
-                                if (languageUpdateTurn && pendingUpdateInfo == null && !showBetaOffNotice) languageUpdateOffer?.let { offer ->
+                                if (languageUpdateTurn && pendingUpdateInfo == null && !showBetaOffNotice && !settingsResetNotice) languageUpdateOffer?.let { offer ->
                                     ai.antigem.ui.updater.LanguageUpdateDialog(
                                         offer = offer,
                                         onNotNow = { ai.antigem.i18n.LanguageUpdateCheck.notNow(this@MainActivity) },
                                         onDone = { ai.antigem.i18n.LanguageUpdateCheck.clear() }
                                     )
                                 }
+
+                                // Themes with a wallpaper are new: told once, the last of the start-up notices, only when no other
+                                // dialog is open (it waits a moment, then shows the wallpaper themes of the side on screen)
+                                ai.antigem.ui.settings.WallpaperThemesIntro(
+                                    free = appUpdateCheckDone && pendingUpdateInfo == null && !showBetaOffNotice && !settingsResetNotice &&
+                                        languageUpdateOffer == null && !showNetworkInspectorDialog && !showSwitcherToolsInstall &&
+                                        incomingFiles == null
+                                )
                             }
                         }
                     }

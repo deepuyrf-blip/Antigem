@@ -9,18 +9,14 @@
 **An AI coding workspace for Android: Antigravity, Claude Code, OpenCode and Codex agents, a real Linux terminal, a code editor and a browser the agent can control, all in one app.**
 
 
-> **Maintained by Deepak** ([@deepuyrf-blip](https://github.com/deepuyrf-blip)). This repository is a maintained build of AntiGem; the original project is [SantoshKurmi/antigem](https://github.com/SantoshKurmi/antigem), released under GPL-3.0. All credit for the original design and code goes to its author.
-
-<div align="center">
-  <img src="docs/readme/demo.svg" alt="AntiGem — AI coding workspace for Android, by Deepak" width="860">
-</div>
+> **Maintained by Deepak** ([@deepuyrf-blip](https://github.com/deepuyrf-blip)). Maintained build of AntiGem; original project [SantoshKurmi/antigem](https://github.com/SantoshKurmi/antigem), GPL-3.0.
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Go](https://img.shields.io/badge/Bridge-Go-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
 [![License](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 [![Releases](https://img.shields.io/github/v/release/deepuyrf-blip/Antigem?style=flat-square&label=Download)](https://github.com/deepuyrf-blip/Antigem/releases)
 
-[Download](https://github.com/deepuyrf-blip/Antigem/releases) · [Website](https://deepuyrf-blip.github.io/Antigem/) · [Docs & guides](https://deepuyrf-blip.github.io/Antigem/docs/) · [VS Code extension](https://github.com/deepuyrf-blip/Antigem_vscode_extension) · [Plugin SDK](extension_docs/README.md) · [User Guide](user_docs/README.md) · [Discord](https://discord.gg/pJvvTDTc6G) · [WhatsApp community](https://chat.whatsapp.com/IGQX8q9zSVV0RarG70sclV?s=cl&p=a&mlu=4&ilr=4)
+[Download](https://github.com/deepuyrf-blip/Antigem/releases) · [Website](https://santoshkurmi.github.io/antigem/) · [Docs & guides](https://santoshkurmi.github.io/antigem/docs/) · [VS Code extension](https://github.com/deepuyrf-blip/Antigem_vscode_extension) · [Plugin SDK](extension_docs/README.md) · [User Guide](user_docs/README.md) · [Discord](https://discord.gg/pJvvTDTc6G) · [WhatsApp community](https://chat.whatsapp.com/IGQX8q9zSVV0RarG70sclV?s=cl&p=a&mlu=4&ilr=4)
 
 <br>
 
@@ -495,7 +491,7 @@ AntiGem not the right fit? These apps do similar things and might suit you bette
 
 Issues, ideas and pull requests are welcome. **Translations** go to [AntiGem Languages](https://github.com/deepuyrf-blip/Antigem_languages): its README shows how to add or update a language, with or without git. For help, join the [Discord server](https://discord.gg/pJvvTDTc6G) or the [WhatsApp community](https://chat.whatsapp.com/IGQX8q9zSVV0RarG70sclV?s=cl&p=a&mlu=4&ilr=4).
 
-**Docs and guides:** the user guide lives on the [website](https://deepuyrf-blip.github.io/Antigem/docs/): how to install and set up AntiGem, every screen and setting, the agents, MCP, plugins, mini apps, how-to guides and troubleshooting. Its source is a separate repository, [deepuyrf-blip/Antigem_website](https://github.com/deepuyrf-blip/Antigem_website). The docs are new and need improvement: if you figured something out, found a page that's wrong or unclear, or want to add a guide or screenshots, please contribute there (every docs page has an **Edit this page on GitHub** link).
+**Docs and guides:** the user guide lives on the [website](https://santoshkurmi.github.io/antigem/docs/): how to install and set up AntiGem, every screen and setting, the agents, MCP, plugins, mini apps, how-to guides and troubleshooting. Its source is a separate repository, [deepuyrf-blip/Antigem_website](https://github.com/deepuyrf-blip/Antigem_website). The docs are new and need improvement: if you figured something out, found a page that's wrong or unclear, or want to add a guide or screenshots, please contribute there (every docs page has an **Edit this page on GitHub** link).
 
 ## Analytics
 
