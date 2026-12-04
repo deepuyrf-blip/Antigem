@@ -1,5 +1,7 @@
 package ai.antigem.ui.settings
 
+import ai.antigem.theme.pageWallpaper
+import ai.antigem.theme.chatPartBackground
 import ai.antigem.ui.components.bouncyVerticalScroll
 import ai.antigem.ui.components.ClaudeAccent
 import ai.antigem.ui.components.mergedIntoRow
@@ -106,6 +108,8 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     PETS({ L.pets.settings.title }, { L.pets.settings.subtitle }),
     /** One pet's page (which one: the dialog's petEditId). */
     PET_EDIT({ L.pets.settings.editTitle }, { L.pets.settings.editSubtitle }),
+    /** Settings → Pets → Pet Store: pets published on GitHub. */
+    PET_STORE({ L.pets.store.title }, { L.pets.store.subtitle }),
     HOME_SCREEN({ L.settings.dialog.homeScreen }, { L.settings.dialog.widgetsShortcutsToChatsAndPages }),
     FILE_PICKER({ L.settings.dialog.filesInOtherApps }, { L.settings.dialog.antigemsAndUbuntusHomeFoldersIn }),
     STEM_RENDERING({ L.settings.dialog.stemDiagrams }, { L.settings.dialog.chemistryGraphsGeometrySimulations }),
@@ -202,7 +206,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         AGENT_HISTORY -> AGENT_MEMORY
         CHANGELOG -> ABOUT
         LANGUAGE_TEXTS -> LANGUAGE
-        PET_EDIT -> PETS
+        PET_EDIT, PET_STORE -> PETS
         else -> if (jarvisPage != null) JARVIS else MAIN
     }
 }
@@ -381,6 +385,8 @@ fun SettingsDialog(
     // Settings → Language → the texts of this language
     var languageTextsId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ai.antigem.i18n.LanguageManager.currentId) }
     var petEditId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ai.antigem.ui.components.pet.PetKind.GEMMY.id) }
+    // Settings → Pets keeps its place while a pet's page or the store is open (back returns to where it was)
+    val petsList = androidx.compose.foundation.lazy.rememberLazyListState()
     var openCodePage by remember { mutableStateOf(initialOpenCodePage ?: ai.antigem.ui.opencode.OpenCodeSettingsPage.SERVER) }
     LaunchedEffect(initialOpenCodePage) {
         if (initialOpenCodePage != null && openCode != null) {
@@ -457,9 +463,10 @@ fun SettingsDialog(
 
     // every list in settings bounces at its ends like iOS instead of Android's stretch
     ai.antigem.ui.components.ProvideBouncyOverscroll {
+    // the chat's wallpaper behind Settings too (Settings → Chat wallpaper); the page and its top bar then let it show
     Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+        modifier = Modifier.fillMaxSize().pageWallpaper(),
+        color = chatPartBackground()
     ) {
         Column(
             modifier = Modifier
@@ -525,7 +532,7 @@ fun SettingsDialog(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = chatPartBackground()
                 )
             )
 
@@ -591,8 +598,19 @@ fun SettingsDialog(
 
                     SettingsSection.LANGUAGE -> LanguageScreen(onOpenTexts = { languageTextsId = it; currentSection = SettingsSection.LANGUAGE_TEXTS })
                     SettingsSection.LANGUAGE_TEXTS -> LanguageTextsScreen(languageTextsId, onOpen = { languageTextsId = it })
-                    SettingsSection.PETS -> PetsSettingsScreen(onEditPet = { petEditId = it.id; currentSection = SettingsSection.PET_EDIT })
-                    SettingsSection.PET_EDIT -> PetEditScreen(ai.antigem.ui.components.pet.PetKind.of(petEditId))
+                    SettingsSection.PETS -> PetsSettingsScreen(
+                        onEditPet = { petEditId = it.id; currentSection = SettingsSection.PET_EDIT },
+                        onEditPack = { petEditId = "pack:$it"; currentSection = SettingsSection.PET_EDIT },
+                        onCloseSettings = onDismiss,
+                        onOpenStore = { currentSection = SettingsSection.PET_STORE },
+                        listState = petsList
+                    )
+                    SettingsSection.PET_STORE -> PetStoreScreen()
+                    SettingsSection.PET_EDIT -> if (petEditId.startsWith("pack:")) {
+                        PackEditScreen(petEditId.removePrefix("pack:"), onGone = { currentSection = SettingsSection.PETS })
+                    } else {
+                        PetEditScreen(ai.antigem.ui.components.pet.PetKind.of(petEditId))
+                    }
 
                     SettingsSection.THEMES -> ThemesSubScreen(
                         themeMode = themeMode,
@@ -1064,7 +1082,7 @@ private fun MainSettingsMenu(
     val petPrefs = remember(petContext) { ai.antigem.data.preferences.AuthPreferences(petContext) }
     val petOn by petPrefs.isGemmyEnabled.collectAsState(initial = true)
     val petJson by petPrefs.petSettingsJson.collectAsState(initial = "")
-    val petValue = if (!petOn) L.common.off else ai.antigem.ui.components.pet.PetSettings.fromJson(petJson).let { it.look().name(it.kind) }
+    val petValue = if (!petOn) L.common.off else ai.antigem.ui.components.pet.PetSettings.fromJson(petJson).displayName()
 
     SettingsRowList(
         scrollState = scrollState,
@@ -3166,6 +3184,7 @@ private fun McpSubScreen(
                 McpPreset(L.common.jarvis, L.settings.dialog.voiceControlOfThisApp, Icons.Outlined.RecordVoiceOver, ai.antigem.theme.AppColors.accentTeal, localSpec(bridge.JARVIS_MCP_NAME, "/jarvis")),
                 McpPreset(L.common.theme, L.settings.dialog.createSwitchAppThemes, Icons.Outlined.Palette, ai.antigem.theme.AppColors.accentAlt, localSpec(bridge.THEME_MCP_NAME, "/theme")),
                 McpPreset(L.common.language, L.settings.dialog.translateTheAppAddLanguages, Icons.Outlined.Translate, ai.antigem.theme.AppColors.accentTeal, localSpec(bridge.LANGUAGE_MCP_NAME, "/language")),
+                McpPreset(L.pets.packs.mcpTitle, L.pets.packs.mcpSub, Icons.Outlined.Pets, ai.antigem.theme.AppColors.accentPink, localSpec(bridge.PET_MCP_NAME, "/pet")),
                 McpPreset(L.common.stitch, L.settings.dialog.googleStitchUiDesignApiKey, Icons.Outlined.Palette, ai.antigem.theme.AppColors.accentPink,
                     ai.antigem.domain.model.McpServerSpec(serverName = "stitch", serverUrl = "https://stitch.googleapis.com/mcp", headers = mapOf("X-Goog-Api-Key" to ""))),
                 // REA runs in the terminal's proot-distro Ubuntu; the tile picks its tool groups

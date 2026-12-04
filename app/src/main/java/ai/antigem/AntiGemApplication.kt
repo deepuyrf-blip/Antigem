@@ -80,6 +80,10 @@ class AntiGemApplication : Application(), coil.ImageLoaderFactory, androidx.work
         if (keep < 1f) {
             ai.antigem.ui.components.CodeBlockCache.trim(keep)
             ai.antigem.ui.components.MarkdownTextCache.trim(keep)
+            // the theme cards' pictures: drawn again (off the main thread) when a theme picker is opened
+            ai.antigem.theme.trimThemeCardWallpapers()
+            // the pages' shared wallpaper (Notes, Files…): drawn again (off the main thread) when one shows
+            ai.antigem.theme.trimPageWallpaper()
         }
     }
 
@@ -115,6 +119,10 @@ class AntiGemApplication : Application(), coil.ImageLoaderFactory, androidx.work
         ai.antigem.theme.ThemeManager.init(this)
         // the chat wallpaper choice (the user's picture, if any, loads in the background)
         ai.antigem.theme.ChatWallpaper.init(this)
+        // picture pets (pet packs): the list loads in the background; power state for their still frames
+        ai.antigem.ui.components.pet.pack.PetPacks.init(this)
+        ai.antigem.ui.components.pet.pack.PetStore.init(this)
+        ai.antigem.ui.components.pet.pack.PackPower.start(this)
         // the app language (Settings → Language), from its cache, before the first screen draws
         ai.antigem.i18n.LanguageManager.init(this)
         UpdateCheckWorker.schedule(this)

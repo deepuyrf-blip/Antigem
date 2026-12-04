@@ -5,12 +5,21 @@ import ai.antigem.ui.components.pet.PetArt
 import ai.antigem.ui.components.pet.PetKind
 import ai.antigem.ui.components.pet.PetLines
 import ai.antigem.ui.components.pet.PetLook
+import ai.antigem.ui.components.pet.PetAttentionEffects
 import ai.antigem.ui.components.pet.PetHandover
 import ai.antigem.ui.components.pet.PetSettings
 import ai.antigem.ui.components.pet.PetSim
 import ai.antigem.ui.components.pet.PetTuning
 import ai.antigem.ui.components.pet.Trick
+import ai.antigem.ui.components.pet.createArtFor
+import ai.antigem.ui.components.pet.createPackArt
 import ai.antigem.ui.components.pet.createPetArt
+import ai.antigem.ui.components.pet.linesFor
+import ai.antigem.ui.components.pet.menuLabelsFor
+import ai.antigem.ui.components.pet.packLines
+import ai.antigem.ui.components.pet.PetMenuLabels
+import ai.antigem.ui.components.pet.pack.PackLook
+import ai.antigem.ui.components.pet.pack.PetPacks
 import ai.antigem.ui.components.pet.drawPet
 import ai.antigem.ui.components.pet.runPetLoop
 import androidx.compose.animation.AnimatedVisibility
@@ -134,10 +143,13 @@ private fun FloatingPet(
     val d = densityObj.density * settings.size
     val kind = settings.kind
     val look = settings.look()
+    val packsVersion by PetPacks.version.collectAsState()
+    val packLook = settings.packLook()
     val sim = remember { PetSim(d) }
-    val art = remember(kind, look.palette, look.option(kind), d) { createPetArt(kind, look, d) }
+    val art = remember(kind, look.palette, look.option(kind), d, settings.packId, packLook, settings.workAnim, packsVersion) { createArtFor(settings, d) }
     val tuning = remember(settings) { settings.tuning() }
-    val lines = remember(kind, look) { PetLines(kind, look.name(kind), axe = look.option(kind) == 0) }
+    val lines = remember(kind, look, settings.packId, packLook.nickname, packsVersion) { linesFor(settings) }
+    val menuLabels = remember(kind, look, settings.packId, packsVersion) { menuLabelsFor(settings) }
 
     val haptic = LocalHapticFeedback.current
     SideEffect {
@@ -171,6 +183,8 @@ private fun FloatingPet(
 
     val working by agentWorking.collectAsState()
     LaunchedEffect(working, tuning.agentReact) { sim.setAgentWorking(working) }
+    // other chats: a badge while some wait for the user, a reaction when one needs them, finishes or fails
+    PetAttentionEffects(sim, tuning.agentReact)
 
     LaunchedEffect(sim) { runPetLoop(sim) }
 
@@ -204,8 +218,8 @@ private fun FloatingPet(
                         .matchParentSize()
                         .pointerInput(sim) {
                             detectTapGestures(
-                                onPress = {
-                                    sim.onPress()
+                                onPress = { at ->
+                                    sim.onPress(if (at.x < size.width / 2f) -1 else 1)
                                     tryAwaitRelease()
                                 },
                                 onTap = { sim.onTap() },
@@ -249,8 +263,7 @@ private fun FloatingPet(
                 exit = fadeOut() + scaleOut(targetScale = 0.8f, transformOrigin = TransformOrigin(0.5f, 1f))
             ) {
                 PetMenu(
-                    kind = kind,
-                    look = look,
+                    labels = menuLabels,
                     onDance = sim::dance,
                     onSpecial = sim::special,
                     onTreat = sim::treat,
@@ -311,6 +324,10 @@ class PetPreviewController {
     fun celebrate() { sim?.celebrate() }
     /** Acts as if the agent were working (true) or stops and celebrates (false). */
     fun toggleThinking(): Boolean = sim?.toggleThinking() ?: false
+    /** Picture pets: shows a state, reaction or animation by name for [ms]; false when this pet has none. */
+    fun play(what: String, ms: Long = 5000L): Boolean = sim?.let { it.art?.onRemote(it, what, ms) } ?: false
+    /** Picture pets: a tap on one half ([side] -1 left, 1 right). */
+    fun tapSide(side: Int) { sim?.let { it.onPress(side); it.onTap() } }
 }
 
 @Composable
@@ -330,7 +347,15 @@ fun PetPreview(
     controller: PetPreviewController? = null,
     interactive: Boolean = true,
     showBubble: Boolean = true,
-    haptics: Boolean = true
+    haptics: Boolean = true,
+    /** A picture pet (with [kind] [PetKind.PACK]). */
+    packId: String? = null,
+    packLook: PackLook = PackLook(),
+    workAnim: Int = 1,
+    /** false: holds its current pose, no frames at all (a gallery card scrolled out of view). */
+    live: Boolean = true,
+    /** Waits this long before it starts moving (a page sliding in stays smooth). */
+    startDelayMs: Long = 0L
 ) {
     val density = LocalDensity.current.density
     val sim = remember(density) {
@@ -344,8 +369,15 @@ fun PetPreview(
             tuning = PetTuning(restAfterS = 4f, sleepAfterS = 45f, wander = false, haptics = haptics)
         }
     }
-    val art: PetArt = remember(kind, look.palette, look.option(kind), density) { createPetArt(kind, look, density) }
-    val lines = remember(kind, look) { PetLines(kind, look.name(kind), axe = look.option(kind) == 0) }
+    val packsVersion by PetPacks.version.collectAsState()
+    val art: PetArt = remember(kind, look.palette, look.option(kind), density, packId, packLook, workAnim, packsVersion) {
+        if (packId != null) createPackArt(packId, packLook, workAnim, density) ?: createPetArt(PetKind.GEMMY, PetLook(), density)
+        else createPetArt(kind, look, density)
+    }
+    val lines = remember(kind, look, packId, packLook.nickname, packsVersion) {
+        if (packId != null) packLines(packId, packLook.nickname.trim().ifEmpty { PetPacks.info(packId)?.name ?: kind.displayName })
+        else PetLines(kind, look.name(kind), axe = look.option(kind) == 0)
+    }
     val haptic = LocalHapticFeedback.current
     val lastNameAt = remember { longArrayOf(0L) }
     SideEffect {
@@ -355,7 +387,14 @@ fun PetPreview(
         controller?.sim = sim
     }
     LaunchedEffect(art) { sim.poke() }
-    LaunchedEffect(sim) { runPetLoop(sim) }
+    val started = remember { booleanArrayOf(false) }
+    LaunchedEffect(sim, live) {
+        if (!live) return@LaunchedEffect
+        // only the first start waits; scrolled back into view it moves again at once
+        if (!started[0] && startDelayMs > 0L) kotlinx.coroutines.delay(startDelayMs)
+        started[0] = true
+        runPetLoop(sim)
+    }
 
     Box(modifier, contentAlignment = Alignment.TopCenter) {
         // Taller than wide: antennas, ears and the ground shadow reach well past the 48dp body.
@@ -365,8 +404,8 @@ fun PetPreview(
                 .then(
                     if (!interactive) Modifier else Modifier.pointerInput(sim) {
                         detectTapGestures(
-                            onPress = {
-                                sim.onPress()
+                            onPress = { at ->
+                                sim.onPress(if (at.x < size.width / 2f) -1 else 1)
                                 tryAwaitRelease()
                             },
                             onTap = {
@@ -436,14 +475,16 @@ internal fun MascotSpeechBubble(text: String, small: Boolean = false) {
 /** The long-press menu: two rows of three. */
 @Composable
 internal fun PetMenu(
-    kind: PetKind,
-    look: PetLook,
+    labels: PetMenuLabels,
     onDance: () -> Unit,
     onSpecial: () -> Unit,
     onTreat: () -> Unit,
     onNap: () -> Unit,
     onSettings: () -> Unit,
-    onHide: () -> Unit
+    onHide: () -> Unit,
+    /** Over other apps: the chat that needs the user, in AntiGem / in the floating window (null: not shown). */
+    onOpenChat: (() -> Unit)? = null,
+    onFloat: (() -> Unit)? = null
 ) {
     val shape = RoundedCornerShape(18.dp)
     Column(
@@ -454,10 +495,16 @@ internal fun PetMenu(
             .padding(4.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
+        if (onOpenChat != null || onFloat != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                onOpenChat?.let { MascotMenuChip("💬", L.attention.pet.openChat, it) }
+                onFloat?.let { MascotMenuChip("🪟", L.attention.pet.float, it) }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             MascotMenuChip("💃", L.components.floatingMascot.dance, onDance)
-            MascotMenuChip(kind.specialEmoji, kind.specialLabel(look), onSpecial)
-            MascotMenuChip(kind.treatEmoji, L.pets.common.treat, onTreat)
+            MascotMenuChip(labels.specialEmoji, labels.specialLabel, onSpecial)
+            MascotMenuChip(labels.treatEmoji, L.pets.common.treat, onTreat)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             MascotMenuChip("😴", L.components.floatingMascot.nap, onNap)

@@ -22,6 +22,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -113,6 +114,10 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
     private const val SETTLE_MS = 1500L
     private const val ID_FX = "pet_fx"
     private const val ID_BUBBLE = "pet_bubble"
+    /** The hop before a chat opens: up and down in ~0.2 s, then its landing squash. */
+    private const val OPEN_AFTER_HOP_MS = 320L
+    /** The long-press glance stays this long, and this long again after each touch in it. */
+    private const val GLANCE_S = 12f
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
@@ -168,13 +173,40 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
         val kind = settings.kind
         val look = settings.look()
         val sim = PetSim(d)
-        val art = createPetArt(kind, look, d)
+        val art = createArtFor(settings, d)
+        val labels = menuLabelsFor(settings)
         private val r = 24f * d
 
-        // the pet's window: ears / antennas and hops above the body center, the ground shadow below
-        val petW = (3.4f * r).roundToInt()
-        val petUp = 2.9f * r
-        val petH = (4.5f * r).roundToInt()
+        // the pet's window, px around the body center (left, top, right, bottom): ears / antennas and hops above, the
+        // ground shadow below; a picture pet's grows only toward where its picture on screen reaches (PetArt.windowFrame)
+        val frame = FloatArray(4)
+        private val want = FloatArray(4)
+        val hit = FloatArray(4)
+        val petW get() = (frame[2] - frame[0]).roundToInt()
+        val petH get() = (frame[3] - frame[1]).roundToInt()
+
+        /** The frame the pet needs now; true when the window must change size. Quantized: no resize for a pixel or two. */
+        fun wantFrame(): Boolean {
+            art.windowFrame(sim, want)
+            if (art is ai.antigem.ui.components.pet.pack.SpritePetArt) {
+                val q = 6f * density
+                for (i in 0..3) want[i] = if (i < 2) kotlin.math.floor(want[i] / q) * q else kotlin.math.ceil(want[i] / q) * q
+            }
+            if (want.contentEquals(frame)) return false
+            want.copyInto(frame)
+            return true
+        }
+
+        /** A touch at ([x], [y]) in the pet window: on the pet's body (picture pets), or anywhere (the drawn pets). */
+        fun onBody(x: Float, y: Float): Boolean {
+            if (!art.hitFrame(sim, hit)) return true
+            val bx = x + frame[0]
+            val by = y + frame[1]
+            return bx >= hit[0] && bx <= hit[2] && by >= hit[1] && by <= hit[3]
+        }
+
+        /** -1 when ([x]) in the pet window is left of the body center, else 1. */
+        fun side(x: Float): Int = if (x + frame[0] < 0f) -1 else 1
 
         // the stage: hearts rise, sparkles fly, the bubble sits above the head (or below it near the top)
         val stageW = min(max(300f * density, 9f * r).roundToInt(), screenW)
@@ -189,10 +221,11 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
 
         init {
             sim.art = art
-            sim.lines = PetLines(kind, look.name(kind), axe = look.option(kind) == 0)
+            sim.lines = linesFor(settings)
             sim.tuning = settings.tuning()
             sim.boundsW = area.width().toFloat()
             sim.boundsH = area.height().toFloat()
+            wantFrame()
         }
     }
 
@@ -364,7 +397,14 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
     private fun follow(ses: Session) {
         if (session !== ses) return
         val s = ses.sim
-        petWin?.let { w -> if (placePet(ses, w.params)) update(w) }
+        petWin?.let { w ->
+            val resized = ses.wantFrame()
+            if (resized) {
+                w.params.width = ses.petW
+                w.params.height = ses.petH
+            }
+            if (placePet(ses, w.params) || resized) update(w)
+        }
         PetHandover.save(s, overlay = true)
 
         stageWin?.let { w ->
@@ -397,7 +437,7 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
                 delay(1100)
                 s.hideRequested = false
                 hiddenOutside.value = true
-                app?.let { Toast.makeText(it, L.pets.settings.hiddenOutside(ses.look.name(ses.kind)), Toast.LENGTH_LONG).show() }
+                app?.let { Toast.makeText(it, L.pets.settings.hiddenOutside(ses.settings.displayName()), Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -405,6 +445,64 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
     private fun particlesAlive(s: PetSim): Boolean {
         for (i in 0 until MAX_PARTICLES) if (s.pLife[i] > 0f) return true
         return false
+    }
+
+    /**
+     * Double-tap (when set to) and the menu's Open chat / Float: the chat that needs the user most (waiting for an
+     * approval or an answer the longest, else the one working that started last; else the chat it was on), in the
+     * floating chat window ([float]) or in AntiGem. The floating window shows the app's chat, so it needs the app
+     * running (as the home screen's Reply links): otherwise the chat opens in AntiGem.
+     */
+    /** The pet's short hop first ([PetSim.onOpenChat]), then [openChat] once it has landed; one at a time. */
+    private var openJob: Job? = null
+
+    /** [target]: the chat to open (id, agent); null: the one that needs the user most. */
+    private fun hopThenOpen(sim: PetSim, float: Boolean, target: Pair<String, AgentKind>? = null) {
+        if (openJob?.isActive == true) return
+        sim.onOpenChat()
+        openJob = scope.launch {
+            delay(OPEN_AFTER_HOP_MS)
+            openChat(target ?: ai.antigem.data.attention.AgentNotifier.bestChatToOpen(), float)
+        }
+    }
+
+    private fun openChat(best: Pair<String, AgentKind>?, float: Boolean) {
+        val a = app ?: return
+        val vm = chat.value
+        val intent = when {
+            vm == null -> best?.let { ai.antigem.data.homescreen.HomeLinks.intent(a, ai.antigem.data.homescreen.HomeLinks.Target.Chat(it.second, it.first)) }
+                ?: Intent(a, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            float && MainActivity.currentInstance != null -> {
+                best?.let { vm.openChatFromOutside(it.first, it.second) }
+                Intent(a, ai.antigem.ui.bubble.FloatingChatActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
+            }
+            else -> {
+                best?.let {
+                    vm.requestViewMode("CHAT")
+                    vm.openChatFromOutside(it.first, it.second)
+                }
+                Intent(a, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+        }
+        runCatching { a.startActivity(intent) }.onFailure { Log.w(TAG, "open chat: ${it.message}") }
+    }
+
+    /** Approve / Deny / an answer from the glance; says why when it did not work. */
+    private fun answerFromGlance(c: ai.antigem.data.attention.AttentionHub.ChatState, item: ai.antigem.data.attention.AttentionHub.Item, action: String, answer: String?) {
+        scope.launch {
+            ai.antigem.data.attention.AttentionHub.answer(c.id, item.id, action, answer).onFailure { e ->
+                app?.let { Toast.makeText(it, L.attention.notifier.didNotWorkValue(e.message.orEmpty()), Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /** Stop on the glance: the chat's current turn ends (as its stop button in the chat). */
+    private fun stopFromGlance(c: ai.antigem.data.attention.AttentionHub.ChatState) {
+        if (!ai.antigem.data.jarvis.JarvisController.isAttached) return
+        scope.launch { runCatching { ai.antigem.data.jarvis.JarvisDriver.stop(c.id) }.onFailure { Log.w(TAG, "stop: ${it.message}") } }
     }
 
     /** Opens AntiGem on Settings → Pets (the pet's menu). */
@@ -423,14 +521,16 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
 
     private fun addPet(a: Context, ses: Session): Win? {
         val p = params(ses.petW, ses.petH, WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+        // it grows and moves in one go (a picture pet lifted, a thought cloud): no system move animation in between
+        if (Build.VERSION.SDK_INT >= 34) p.setCanPlayMoveAnimation(false)
         placePet(ses, p)
-        return add(host(PetTouchFrame(a, ses.sim)) { PetBody(ses) }, p)
+        return add(host(PetTouchFrame(a, ses)) { PetBody(ses) }, p)
     }
 
     /** Puts the pet's window on the pet; false when it is there already. */
     private fun placePet(ses: Session, p: WindowManager.LayoutParams): Boolean {
-        val x = (ses.area.left + ses.sim.x - ses.petW / 2f).roundToInt()
-        val y = (ses.area.top + ses.sim.y - ses.petUp).roundToInt()
+        val x = (ses.area.left + ses.sim.x + ses.frame[0]).roundToInt()
+        val y = (ses.area.top + ses.sim.y + ses.frame[1]).roundToInt()
         if (x == p.x && y == p.y) return false
         p.x = x
         p.y = y
@@ -447,13 +547,15 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
         }
         val agentWorking by working.collectAsState()
         LaunchedEffect(agentWorking) { s.setAgentWorking(agentWorking) }
+        PetAttentionEffects(s, s.tuning.agentReact)
         LaunchedEffect(s) { runPetLoop(s) }
         // the windows follow the pet (moved only when it moved)
         LaunchedEffect(s) { snapshotFlow { s.frame }.collect { follow(ses) } }
         val opacity = ses.settings.opacity
         Canvas(Modifier.fillMaxSize().then(if (opacity < 0.99f) Modifier.graphicsLayer { alpha = opacity } else Modifier)) {
             s.frame // redraw on every simulated frame
-            translate(top = ses.petUp - size.height / 2f) { drawPet(s, ses.art, particles = false) }
+            // drawPet centers the body on the canvas: move that center to where the body sits in this window
+            translate(left = -ses.frame[0] - size.width / 2f, top = -ses.frame[1] - size.height / 2f) { drawPet(s, ses.art, particles = false) }
         }
     }
 
@@ -545,7 +647,8 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
         val h = if (ses.menuSize.height > 0) ses.menuSize.height else (126 * density).roundToInt()
         val at = anchorAboveHead(ses.sim, w, h, ses.area.width(), 0)
         val x = ses.area.left + at.x
-        val y = ses.area.top + at.y
+        // the glance can be taller than the room above or below the pet: kept on screen
+        val y = ses.area.top + at.y.coerceIn(0, max(0, ses.area.height() - h))
         if (x == p.x && y == p.y) return false
         p.x = x
         p.y = y
@@ -565,19 +668,34 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
                 }
                 .padding(8.dp) // room for the shadow
         ) {
-            PetMenu(
-                kind = ses.kind,
-                look = ses.look,
-                onDance = s::dance,
-                onSpecial = s::special,
-                onTreat = s::treat,
-                onNap = s::nap,
-                onSettings = {
-                    s.menuOpen = false
-                    openSettings()
+            PetGlancePanel(
+                onTouch = { s.keepMenuOpen(GLANCE_S) },
+                onAnswer = { c, item, action, answer ->
+                    s.keepMenuOpen(GLANCE_S)
+                    answerFromGlance(c, item, action, answer)
                 },
-                onHide = s::hide
-            )
+                onOpen = { c, float -> hopThenOpen(s, float, c.id to c.agent) },
+                onStop = { c ->
+                    s.keepMenuOpen(GLANCE_S)
+                    stopFromGlance(c)
+                }
+            ) { noChat ->
+                PetMenu(
+                    labels = ses.labels,
+                    onDance = s::dance,
+                    onSpecial = s::special,
+                    onTreat = s::treat,
+                    onNap = s::nap,
+                    onSettings = {
+                        s.menuOpen = false
+                        openSettings()
+                    },
+                    onHide = s::hide,
+                    // with a chat shown above, its own Open chat / Float are there
+                    onOpenChat = if (noChat) ({ hopThenOpen(s, float = false) }) else null,
+                    onFloat = if (noChat) ({ hopThenOpen(s, float = true) }) else null
+                )
+            }
         }
     }
 
@@ -588,7 +706,9 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
      * long-press, drag and fling, the same calls the in-app pet's gestures make.
      */
     @SuppressLint("ViewConstructor")
-    private class PetTouchFrame(context: Context, private val sim: PetSim) : FrameLayout(context) {
+    private class PetTouchFrame(context: Context, private val ses: Session) : FrameLayout(context) {
+        private val sim = ses.sim
+        private val doubleTap = ses.settings.outsideDoubleTap
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
         private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop
         private val doubleTapMs = ViewConfiguration.getDoubleTapTimeout().toLong()
@@ -607,7 +727,7 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
         private val longPress = Runnable {
             longFired = true
             secondTap = false
-            sim.onLongPress()
+            sim.onLongPress(GLANCE_S)
         }
         private val singleTap = Runnable {
             tapPending = false
@@ -620,6 +740,8 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // a picture pet's window can be bigger than its body (a thought cloud): a touch there isn't the pet's
+                    if (!ses.onBody(e.x, e.y)) return false
                     downX = e.rawX
                     downY = e.rawY
                     lastX = downX
@@ -635,7 +757,7 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
                     tracker?.recycle()
                     tracker = VelocityTracker.obtain()
                     track(e)
-                    sim.onPress()
+                    sim.onPress(ses.side(e.x))
                     postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -665,7 +787,16 @@ object PetFloating : LifecycleOwner, SavedStateRegistryOwner {
                         longFired -> Unit
                         secondTap -> {
                             secondTap = false
-                            sim.onDoubleTap()
+                            if (doubleTap == PetSettings.TAP_NOTHING) {
+                                sim.onDoubleTap() // its spin, as always
+                            } else {
+                                // one short pulse, unlike a tap's tick, the moment the double-tap is recognized
+                                // (Android's touch feedback setting applies, and the pet's Haptics switch)
+                                if (sim.tuning.haptics) {
+                                    performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
+                                }
+                                hopThenOpen(sim, float = doubleTap == PetSettings.TAP_FLOAT)
+                            }
                         }
                         else -> {
                             tapPending = true
