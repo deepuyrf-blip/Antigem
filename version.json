@@ -1,6 +1,6 @@
 {
-  "version_code": 154,
-  "version_name": "2.0.6",
+  "version_code": 155,
+  "version_name": "2.0.7",
   "min_supported_version_code": 2,
   "changelog": [
     "Added themes with a wallpaper, drawn behind the chat, the sidebar and the terminal: 11 dark worlds (Starry Night, Nebula, Moonlit Lake, Ocean Dusk, Firefly Forest, Dune Night, Neon Skyline, Deep Sea, Ember Peaks, Winter Night, Twilight Peaks) and 7 light ones (Mountain Mist, Sunny Sky, Green Meadow, Seaside, Desert Dawn, Lavender Fields, Autumn Leaves). They have a picture badge in Settings → Themes",
