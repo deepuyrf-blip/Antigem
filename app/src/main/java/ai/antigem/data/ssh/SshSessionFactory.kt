@@ -42,7 +42,7 @@ object SshSessionFactory {
         user: String,
         pass: String,
         connectTimeoutMs: Int = 10_000,
-        keepAliveMs: Int = 0,
+        keepAliveMs: Int = 15_000,
         /** Log in with this key instead of the saved one (Connect to PC pairing test). */
         privateKey: String? = null,
         /** Ask the server for this host key type only (JSch server_host_key): the one pinned for a paired PC. */

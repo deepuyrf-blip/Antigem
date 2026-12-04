@@ -103,6 +103,8 @@ class AntiGemApplication : Application(), coil.ImageLoaderFactory, androidx.work
         if (ai.antigem.crash.CrashHandler.isCrashProcess(this)) return
         // loads the saved server addresses, Remote mode and the SSH key into memory before anything connects
         ai.antigem.data.preferences.AuthPreferences(this)
+        // the SSH tunnel to the user's server must outlive the app being backgrounded
+        ai.antigem.data.ssh.SshKeepAliveService.start(this)
         // whether replies show their cost (Settings → Appearance), from the prefs file just read
         ai.antigem.data.preferences.ReplyCostSetting.init(this)
         // how the app talks to the Antigravity hub: gRPC, or its WebSocket once gRPC is gone (saved mode, default AUTO)

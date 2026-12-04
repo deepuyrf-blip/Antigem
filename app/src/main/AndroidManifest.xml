@@ -62,6 +62,16 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Gemini">
+        <service
+            android:name="ai.antigem.data.ssh.SshKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the SSH tunnel to the user's server alive while an agent runs" />
+        </service>
+
+
         <!-- The SDK's auto-start provider has no namespace setting. The app starts TelemetryDeck itself. -->
         <provider
             android:name="com.telemetrydeck.sdk.TelemetryDeckInitProvider"
