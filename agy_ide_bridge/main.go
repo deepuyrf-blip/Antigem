@@ -377,6 +377,9 @@ func main() {
 
 	mux := http.NewServeMux()
 
+	// live agent screen (tmux capture-pane) for the app floating view
+	mux.Handle("/api/live/", liveHandler{})
+
 	// Claude Code CLI sessions (process manager + NDJSON WebSocket relay); off with --no-claude
 	var claudeMgr *claude.Manager
 	if noClaude {
