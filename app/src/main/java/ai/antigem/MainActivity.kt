@@ -502,6 +502,7 @@ class MainActivity : ComponentActivity() {
                             ai.antigem.ui.components.LocalAppFocusCoordinator provides focusCoordinator
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
+                                ai.antigem.ui.live.LiveAgentOverlay()
                                 // Persistent Chat Screen (Never destroyed on toggle)
                                 Box(
                                     modifier = Modifier
