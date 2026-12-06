@@ -425,7 +425,7 @@ val buildAgyIdeBridge = tasks.register<Exec>("buildAgyIdeBridge") {
   } else {
     environment("CGO_ENABLED", "0")
   }
-  commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+  commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, ".")
 }
 
 // The rooted Ubuntu chroot runs a plain Linux build of the bridge: the Android one asks for Android's linker
@@ -444,7 +444,7 @@ val buildAgyIdeBridgeLinux = tasks.register<Exec>("buildAgyIdeBridgeLinux") {
   environment("GOOS", "linux")
   environment("GOARCH", if (isX86) "amd64" else "arm64")
   environment("CGO_ENABLED", "0")
-  commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+  commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, ".")
 }
 
 // It is packed only into the builds with the Ubuntu chroot (hasChroot): from each variant's own generated folder
