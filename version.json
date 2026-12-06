@@ -1,8 +1,9 @@
 {
-  "version_code": 158,
-  "version_name": "2.1.0",
+  "version_code": 159,
+  "version_name": "2.1.1",
   "min_supported_version_code": 2,
   "changelog": [
+    "Codex: the saved-accounts card is now shown on Settings > Codex > Account, so several ChatGPT logins can be kept and switched with one tap, with automatic switching when the quota runs out.",
     "Live agent view: a floating LIVE button shows what the agent is doing right now (its terminal screen, read-only) for the current session, with a switch button when several sessions run.",
     "Added themes with a wallpaper, drawn behind the chat, the sidebar and the terminal: 11 dark worlds (Starry Night, Nebula, Moonlit Lake, Ocean Dusk, Firefly Forest, Dune Night, Neon Skyline, Deep Sea, Ember Peaks, Winter Night, Twilight Peaks) and 7 light ones (Mountain Mist, Sunny Sky, Green Meadow, Seaside, Desert Dawn, Lavender Fields, Autumn Leaves). They have a picture badge in Settings \u2192 Themes",
     "Use your own picture as the chat wallpaper: Settings \u2192 Themes \u2192 Chat wallpaper. It is always faded enough for the text to stay readable, and softened by default; a Fade slider and a Soften switch adjust it",

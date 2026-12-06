@@ -258,6 +258,9 @@ fun CodexSettingsScreen(
         }
 
         // ---- account
+        // ---- saved accounts: several ChatGPT logins, one-click switch, auto-switch when the quota runs out
+        if (page == CodexSettingsPage.ACCOUNT) CodexAccountsCard()
+
         if (page == CodexSettingsPage.ACCOUNT) ClaudeCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ai.antigem.ui.agents.AgentMark(AgentKind.CODEX, size = 40.dp)
