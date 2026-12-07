@@ -113,6 +113,13 @@ import ai.antigem.ui.models.ThinkingSelectorBottomSheet
 import ai.antigem.ui.settings.SettingsDialog
 import ai.antigem.ui.components.MarkdownBlock
 import ai.antigem.ui.components.MarkdownBlockView
+import ai.antigem.ui.components.isSelectableText
+import ai.antigem.ui.components.isFeedText
+import ai.antigem.ui.components.feedPlainText
+import ai.antigem.ui.components.feedselect.FeedSelectionLayer
+import ai.antigem.ui.components.feedselect.LocalFeedIsland
+import ai.antigem.ui.components.feedselect.LocalFeedItem
+import ai.antigem.ui.components.feedselect.rememberFeedSelectionState
 import ai.antigem.ui.components.parseMarkdownBlocks
 import ai.antigem.ui.components.UserMessageBubble
 import ai.antigem.ui.components.AssistantMessageFooter
@@ -404,8 +411,10 @@ fun ChatScreen(
     val isCodexChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.CODEX
     /** An on-device chat (the app runs the model itself: no server, tools or app context). */
     val isLocalChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.LOCAL
+    /** A DeepSeek Harness chat (inside the content lambdas use ai.antigem.ui.dsh.isDshChatOnScreen(): capture limit). */
+    val isDshChat = currentConv?.agent == ai.antigem.domain.model.AgentKind.DSH
     /** The chat on screen is Antigravity's (its hub, bridge banners and sign-in apply). */
-    val isAgyChat = !isClaudeChat && !isOpenCodeChat && !isCodexChat && !isLocalChat
+    val isAgyChat = !isClaudeChat && !isOpenCodeChat && !isCodexChat && !isLocalChat && !isDshChat
     val openCodeBackend = viewModel.openCodeBackend
     val openCodePending by openCodeBackend.pendingPermissions.collectAsState()
     val openCodeState by openCodeBackend.state.collectAsState()
@@ -433,6 +442,15 @@ fun ChatScreen(
             ai.antigem.ui.components.AppToastHelper.showToast(it, ai.antigem.ui.components.ChatToastType.INFO)
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.dshBackend.toasts.collect {
+            ai.antigem.ui.components.AppToastHelper.showToast(it, ai.antigem.ui.components.ChatToastType.INFO)
+        }
+    }
+    val dshPending by viewModel.dshBackend.pendingApprovals.collectAsState()
+    val dshState by viewModel.dshBackend.state.collectAsState()
+    val dshStatus by viewModel.dshBackend.status.collectAsState()
+    val dshModelsError by viewModel.dshBackend.modelsError.collectAsState()
     // a fresh Jarvis text chat has the agent picker too; switching starts it again with that agent, still a Jarvis chat
     val jarvisManagers by ai.antigem.data.jarvis.JarvisManagers.managers.collectAsState()
     val isJarvisTextChat = currentConv?.id?.let { it in jarvisManagers.keys } == true
@@ -555,6 +573,7 @@ fun ChatScreen(
                 if (viewModel.openCodeBackend.conversations.value.any { it.id == id }) viewModel.loadOpenCodeMessages(id)
                 else if (viewModel.codexBackend.conversations.value.any { it.id == id }) viewModel.loadCodexMessages(id)
                 else if (viewModel.localBackend.conversations.value.any { it.id == id }) viewModel.loadLocalMessages(id)
+                else if (viewModel.dshBackend.conversations.value.any { it.id == id }) viewModel.loadDshMessages(id)
                 else viewModel.loadClaudeMessages(id)
             },
             rename = { id, title -> viewModel.renameConversation(id, title) },
@@ -567,8 +586,6 @@ fun ChatScreen(
     val isNetworkInspectorEnabled by viewModel.isNetworkInspectorEnabled.collectAsState()
     val isFloatingNetworkInspectorEnabled by viewModel.isFloatingNetworkInspectorEnabled.collectAsState()
     var showNetworkInspectorDialog by remember { mutableStateOf(false) }
-    val hasSeenTerminalLauncherOnboarding by viewModel.authPreferences.hasSeenTerminalLauncherOnboarding.collectAsState(initial = true)
-    val hasSeenGemmyIntro by viewModel.authPreferences.hasSeenGemmyIntro.collectAsState(initial = true)
     val isTranscribingAudio by viewModel.isTranscribingAudio.collectAsState()
     val pendingLoginUrl by viewModel.pendingLoginUrl.collectAsState()
     val agyLoginIssue by viewModel.agyLoginIssue.collectAsState()
@@ -793,7 +810,6 @@ fun ChatScreen(
 
     // Per-agent health for the status dot, accounts, new-chat picker and empty chat (only enabled agents)
     val enabledAgents by viewModel.enabledAgents.collectAsState()
-    val hasChosenAgents by viewModel.hasChosenAgents.collectAsState()
     val isApplyingAgents by viewModel.isApplyingAgents.collectAsState()
     val claudeStartup by claudeBackend.startupStatus.collectAsState()
     val claudeModelList by claudeBackend.availableModels.collectAsState()
@@ -904,7 +920,18 @@ fun ChatScreen(
             onRetry = { codexBackend.retryConnections() }
         )
     } else null
-    val agentEntries = listOfNotNull(agyEntry, claudeEntry, openCodeEntry, codexEntry)
+    val dshEntry = if (ai.antigem.domain.model.AgentKind.DSH in enabledAgents) {
+        ai.antigem.ui.agents.dshStatusEntry(
+            state = dshState,
+            status = dshStatus,
+            serverRestarting = serverRestarting,
+            // asks first (6 minutes, 1.1 GB) on Settings → DeepSeek Harness → Install & server
+            onSetup = { ai.antigem.ui.dsh.openDshSettings(ai.antigem.ui.dsh.DshSettingsPage.SERVER) },
+            onRestartServer = restartLocalServer,
+            onRetry = { viewModel.dshBackend.retryConnections() }
+        )
+    } else null
+    val agentEntries = listOfNotNull(agyEntry, claudeEntry, openCodeEntry, codexEntry, dshEntry)
 
     // Codex's "/" commands that open a screen of the app instead of going to Codex
     val handleCodexCommand: (ai.antigem.data.agent.codex.CodexChatBackend.AppCommand) -> Unit = { cmd ->
@@ -1155,7 +1182,8 @@ fun ChatScreen(
     val codexSlashCommands by codexBackend.slashCommands.collectAsState()
     val openCodeSlashCommands by openCodeBackend.slashCommands.collectAsState()
     // each agent's own list (what it really loads: the user's, the plugins' and the project's skills, its commands)
-    val effectiveSlashCommands = if (isClaudeChat) claudeSlashCommands else if (isCodexChat) codexSlashCommands else if (isOpenCodeChat) openCodeSlashCommands else if (isLocalChat) emptyList() else allSlashCommands
+    val dshSlashCommands by viewModel.dshBackend.slashCommands.collectAsState()
+    val effectiveSlashCommands = if (isClaudeChat) claudeSlashCommands else if (isCodexChat) codexSlashCommands else if (isOpenCodeChat) openCodeSlashCommands else if (isLocalChat) emptyList() else if (isDshChat) dshSlashCommands else allSlashCommands
 
     // the "/" menu follows the open chat's project
     LaunchedEffect(currentConv?.id, currentConv?.workspaceUri, currentConv?.agent) {
@@ -1163,7 +1191,7 @@ fun ChatScreen(
             isClaudeChat -> claudeBackend.refreshInfoForChat()
             isCodexChat -> codexBackend.refreshSkills(force = false)
             isOpenCodeChat -> openCodeBackend.refreshSlashCommands()
-            isLocalChat -> {}
+            isLocalChat || isDshChat -> {}
             // Antigravity's list is the chat's own (read again only when the chat, its folder or model changed)
             systemConnectionState.isHubOnline -> ai.antigem.data.remote.SlashCommandsCache.getCommands(agyHubUrl)
         }
@@ -1549,6 +1577,7 @@ fun ChatScreen(
     // The Claude Code-style working row: under the reply for as long as the agent works, but not while it waits for
     // the user (an approval or a question)
     val waitingForUser = (isClaudeChat && claudePending.isNotEmpty()) || (isOpenCodeChat && openCodePending.isNotEmpty()) || (isCodexChat && codexPending.isNotEmpty()) ||
+        (isDshChat && dshPending.isNotEmpty()) ||
         lastToolCalls.any { it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE" }
     val showWorkingRow = (isRunningOrStreaming || holdingTail) && !waitingForUser && !footerShown
 
@@ -1579,6 +1608,17 @@ fun ChatScreen(
                 isRefreshingModels -> L.chat.screen.loadingModels
                 codexModelsError != null -> L.chat.screen.noModels
                 selectedModelId.isNotBlank() -> selectedModelId
+                else -> L.chat.screen.chooseModel
+            },
+            family = ai.antigem.domain.model.ModelFamily.OTHER
+        )
+    } else if (isDshChat) {
+        enabledModels.find { it.id == selectedModelId } ?: AiModel(
+            id = selectedModelId.ifBlank { "default" },
+            displayName = when {
+                selectedModelId.isNotBlank() -> viewModel.dshBackend.modelLabel(selectedModelId)
+                isRefreshingModels -> L.chat.screen.loadingModels
+                dshModelsError != null -> L.chat.screen.noModels
                 else -> L.chat.screen.chooseModel
             },
             family = ai.antigem.domain.model.ModelFamily.OTHER
@@ -1735,6 +1775,8 @@ fun ChatScreen(
                     val kind = when {
                         cleanId.startsWith("agent-") -> ai.antigem.domain.model.AgentKind.CLAUDE
                         cleanId.startsWith("ses_") -> ai.antigem.domain.model.AgentKind.OPENCODE
+                        // a dsh subagent's chat (its id is a bare uuid): opened from a card in a dsh chat
+                        currentConv?.agent == ai.antigem.domain.model.AgentKind.DSH -> ai.antigem.domain.model.AgentKind.DSH
                         currentConv?.agent == ai.antigem.domain.model.AgentKind.AGY && cleanId.matches(Regex("[0-9a-fA-F-]{16,}")) ->
                             ai.antigem.domain.model.AgentKind.AGY
                         else -> null
@@ -1890,7 +1932,8 @@ fun ChatScreen(
                         onClick = { showAccountsDialog = true },
                         openCode = openCodeEntry,
                         codex = codexEntry,
-                        codexEmail = codexAccount?.email
+                        codexEmail = codexAccount?.email,
+                        dsh = agentEntries.firstOrNull { it.agent == ai.antigem.domain.model.AgentKind.DSH }
                     )
                 },
                 claudeActions = chatDrawerActions
@@ -2418,12 +2461,18 @@ fun ChatScreen(
                                 )
                             }
                         } else {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(
-                                    imageVector = Icons.Default.Menu,
-                                    contentDescription = L.chat.screen.openDrawer,
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+                            // right after the first setup: a one-time tip on this button (see MenuTipAnchor)
+                            ai.antigem.ui.onboarding.MenuTipAnchor(enabled = !isInFloatingWindow && !showSettingsDialog, menuOpen = drawerState.isOpen) {
+                                IconButton(onClick = {
+                                    ai.antigem.ui.onboarding.FirstSetup.dismissMenuTip()
+                                    scope.launch { drawerState.open() }
+                                }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = L.chat.screen.openDrawer,
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     },
@@ -2519,14 +2568,18 @@ fun ChatScreen(
                                 ai.antigem.ui.components.ServerStoppedPromptCard()
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     if (isFreshNewChat) {
-                                        ai.antigem.ui.components.AgentPicker(
-                                            selected = currentConv?.agent ?: newChatAgent,
-                                            onSelect = pickAgent,
-                                            modifier = Modifier.padding(top = 16.dp),
-                                            agents = enabledAgents,
-                                            statusColors = agentEntries.associate { it.agent to it.color },
-                                            statusLabels = agentEntries.associate { it.agent to it.label }
-                                        )
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            ai.antigem.ui.components.AgentPicker(
+                                                selected = currentConv?.agent ?: newChatAgent,
+                                                onSelect = pickAgent,
+                                                modifier = Modifier.padding(top = 16.dp),
+                                                agents = enabledAgents,
+                                                statusColors = agentEntries.associate { it.agent to it.color },
+                                                statusLabels = agentEntries.associate { it.agent to it.label }
+                                            )
+                                            // Teams: this empty chat can be a team member's new chat instead
+                                            if (!isInFloatingWindow) ai.antigem.ui.teams.TeamMemberPickerRow(viewModel, Modifier.padding(top = 12.dp))
+                                        }
                                     }
                                 }
                             }
@@ -2686,6 +2739,11 @@ fun ChatScreen(
                                         secondaryLabel = if (codexState == ai.antigem.data.agent.codex.CodexState.CHECKING) null else L.common.serverLogs,
                                         onSecondary = { showLocalServerOutputDialog = true }
                                     )
+                                } else if (ai.antigem.ui.dsh.isDshChatOnScreen() && ai.antigem.ui.dsh.dshStateOnScreen() != ai.antigem.data.agent.dsh.DshState.READY) {
+                                    ai.antigem.ui.dsh.DshSetupPromptOnScreen(
+                                        entry = agentEntries.firstOrNull { it.agent == ai.antigem.domain.model.AgentKind.DSH },
+                                        onServerLogs = { showLocalServerOutputDialog = true }
+                                    )
                                 } else if (ai.antigem.ui.local.isLocalChatOnScreen() && ai.antigem.ui.local.localStateOnScreen() != ai.antigem.data.agent.local.LocalState.READY) {
                                     val localState = ai.antigem.ui.local.localStateOnScreen()
                                     ai.antigem.ui.agents.AgentSetupPrompt(
@@ -2711,7 +2769,7 @@ fun ChatScreen(
                                         secondaryLabel = L.common.serverLogs,
                                         onSecondary = { showLocalServerOutputDialog = true }
                                     )
-                                } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen()) null else systemConnectionState.status) {
+                                } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) null else systemConnectionState.status) {
                                     ai.antigem.data.remote.SystemStatus.CHECKING_AUTH -> {
                                         ai.antigem.ui.components.NewChatCheckingAuthPromptCard()
                                     }
@@ -2748,14 +2806,18 @@ fun ChatScreen(
                                 // the last slot (CenteredAbovePinnedLast puts it at the bottom): the new chat's agent picker
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     if (isFreshNewChat) {
-                                        ai.antigem.ui.components.AgentPicker(
-                                            selected = currentConv?.agent ?: newChatAgent,
-                                            onSelect = pickAgent,
-                                            modifier = Modifier.padding(top = 16.dp),
-                                            agents = enabledAgents,
-                                            statusColors = agentEntries.associate { it.agent to it.color },
-                                            statusLabels = agentEntries.associate { it.agent to it.label }
-                                        )
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            ai.antigem.ui.components.AgentPicker(
+                                                selected = currentConv?.agent ?: newChatAgent,
+                                                onSelect = pickAgent,
+                                                modifier = Modifier.padding(top = 16.dp),
+                                                agents = enabledAgents,
+                                                statusColors = agentEntries.associate { it.agent to it.color },
+                                                statusLabels = agentEntries.associate { it.agent to it.label }
+                                            )
+                                            // Teams: this empty chat can be a team member's new chat instead
+                                            if (!isInFloatingWindow) ai.antigem.ui.teams.TeamMemberPickerRow(viewModel, Modifier.padding(top = 12.dp))
+                                        }
                                     }
                                 }
                             }
@@ -2775,6 +2837,29 @@ fun ChatScreen(
                         val chatWebViewCache = remember(currentConv?.id) { ai.antigem.ui.components.ChatWebViewCache(context) }
                         DisposableEffect(chatWebViewCache) { onDispose { chatWebViewCache.close() } }
 
+                        // The chat's text selection (feedselect). Its index of the feed is built only while text is
+                        // selected (looked up from then on), so streaming and scrolling cost nothing extra otherwise.
+                        val feedIndex = remember { FeedIndex() }
+                        val feedIsDark = ai.antigem.theme.isAppInDarkTheme()
+                        val feedLinkHandler = ai.antigem.ui.components.LocalFileLinkHandler.current
+                        val feedSelection = rememberFeedSelectionState(
+                            indexOf = { key -> feedIndex.indexOf(feedItems, key) },
+                            keyAt = { i -> feedItems.getOrNull(i)?.key },
+                            itemText = { key ->
+                                feedItems.getOrNull(feedIndex.indexOf(feedItems, key))?.let { item ->
+                                    // as shown: Markdown inline text turned into the text on screen
+                                    feedItemPlainText(item) { md ->
+                                        ai.antigem.ui.components.MarkdownTextCache
+                                            .getOrCompute(md, false, feedIsDark, customDensity, feedLinkHandler).annotatedString.text
+                                    }
+                                }
+                            },
+                            replyOf = { key -> feedReplyBounds(feedItems, feedIndex.indexOf(feedItems, key), key) }
+                        )
+                        // a selection whose first or last item left the chat ends (does nothing while none exists)
+                        SideEffect { feedSelection.validate() }
+                        LaunchedEffect(currentConv?.id) { feedSelection.clear() }
+
                         CompositionLocalProvider(
                             androidx.compose.ui.platform.LocalDensity provides customDensity,
                             ai.antigem.ui.components.LocalQuestionPanelActive provides true,
@@ -2783,6 +2868,11 @@ fun ChatScreen(
                                 // iOS-style vertical bounce at the top and bottom (also for a short chat that cannot scroll);
                                 // only this list: code blocks and other sideways scrollers keep Android's own edge effect
                                 val chatBounce = ai.antigem.ui.components.rememberBouncyLazyScroll(listState)
+                                FeedSelectionLayer(
+                                    state = feedSelection,
+                                    listState = listState,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize().then(chatBounce.modifier),
@@ -2804,18 +2894,22 @@ fun ChatScreen(
                                             ) {
                                                 if (feedItem.message.isStreaming) {
                                                     LiveSummarizingCard(
-                                                        modelName = summarizingModelName,
+                                                        // (an agent compacting its own chat: its name)
+                                                        modelName = summarizingModelName.ifBlank { if (ai.antigem.ui.dsh.isDshChatOnScreen()) L.common.deepseekHarness else "AI" },
                                                         pendingQueuedMessage = pendingQueuedUserMessage
                                                     )
                                                 } else {
                                                     // an Antigravity checkpoint is the hub's own summary: read only, with its caption
                                                     val agyCheckpoint = isAgyChat && feedItem.message.id.startsWith("checkpoint_")
+                                                    // only the app's own summary of an Antigravity chat can be edited or removed here: every
+                                                    // other agent keeps its summary itself (an edit here would change nothing it sees)
+                                                    val appOwned = isAgyChat && !agyCheckpoint
                                                     ActiveContextSummaryCard(
                                                         summaryText = feedItem.message.content,
-                                                        onEditSummary = if (agyCheckpoint) null else ({ viewModel.updateSummaryMessage(feedItem.message.id, it) }),
-                                                        onDeleteSummary = if (agyCheckpoint) null else ({ viewModel.deleteSummaryMessage(feedItem.message.id) }),
+                                                        onEditSummary = if (!appOwned) null else ({ viewModel.updateSummaryMessage(feedItem.message.id, it) }),
+                                                        onDeleteSummary = if (!appOwned) null else ({ viewModel.deleteSummaryMessage(feedItem.message.id) }),
                                                         caption = if (agyCheckpoint) feedItem.message.rawContent else null,
-                                                        markdown = agyCheckpoint
+                                                        markdown = !appOwned
                                                     )
                                                 }
                                             }
@@ -2830,33 +2924,36 @@ fun ChatScreen(
                                             onOpenChat = openJarvisLinkedChat
                                         )
                                         is ChatFeedItem.User -> {
-                                            UserMessageBubble(
-                                                message = feedItem.message,
-                                                isLastUserMessage = true,
-                                                isDevModeEnabled = isDevModeEnabled,
-                                                canEdit = !isReadOnlyChat,
-                                                onEdit = { targetMsg ->
-                                                    // asks first when replies follow this prompt (editing deletes them):
-                                                    // judged on the messages on screen when tapped, so the row doesn't
-                                                    // depend on the message list (it changes on every streamed word)
-                                                    val rows = latestRowMessages
-                                                    val willDeleteOutput = rows.indexOfFirst { it.id == feedItem.message.id } < rows.lastIndex
-                                                    if (willDeleteOutput) {
-                                                        pendingMessageAction = PendingMessageAction(MessageActionType.EDIT, targetMsg)
-                                                    } else {
-                                                        viewModel.revertAndEditLastUserMessage(targetMsg) { restoredText ->
-                                                            inputState.setTextAndPlaceCursorAtEnd(restoredText)
+                                            CompositionLocalProvider(LocalFeedItem provides feedItem.key) {
+                                                UserMessageBubble(
+                                                    message = feedItem.message,
+                                                    isLastUserMessage = true,
+                                                    isDevModeEnabled = isDevModeEnabled,
+                                                    // (dsh can't take a sent message back)
+                                                    canEdit = !isReadOnlyChat && !ai.antigem.ui.dsh.dshChatOnScreenNow(),
+                                                    onEdit = { targetMsg ->
+                                                        // asks first when replies follow this prompt (editing deletes them):
+                                                        // judged on the messages on screen when tapped, so the row doesn't
+                                                        // depend on the message list (it changes on every streamed word)
+                                                        val rows = latestRowMessages
+                                                        val willDeleteOutput = rows.indexOfFirst { it.id == feedItem.message.id } < rows.lastIndex
+                                                        if (willDeleteOutput) {
+                                                            pendingMessageAction = PendingMessageAction(MessageActionType.EDIT, targetMsg)
+                                                        } else {
+                                                            viewModel.revertAndEditLastUserMessage(targetMsg) { restoredText ->
+                                                                inputState.setTextAndPlaceCursorAtEnd(restoredText)
+                                                            }
                                                         }
+                                                    },
+                                                    onViewRawPayload = { payloadJson ->
+                                                        showRawPayloadDialog = payloadJson
+                                                    },
+                                                    checkpoint = messageCheckpoints[feedItem.message.id],
+                                                    onRestoreCheckpoint = { msg ->
+                                                        messageCheckpoints[msg.id]?.let { restoreSheetFor = msg to it }
                                                     }
-                                                },
-                                                onViewRawPayload = { payloadJson ->
-                                                    showRawPayloadDialog = payloadJson
-                                                },
-                                                checkpoint = messageCheckpoints[feedItem.message.id],
-                                                onRestoreCheckpoint = { msg ->
-                                                    messageCheckpoints[msg.id]?.let { restoreSheetFor = msg to it }
-                                                }
-                                            )
+                                                )
+                                            }
                                         }
                                         is ChatFeedItem.AssistantThinking -> {
                                             Column(
@@ -2888,17 +2985,17 @@ fun ChatScreen(
                                                         onSkipChoices = if (isTool) { { toolCall, responses -> viewModel.skipUserChoices(toolCall, feedItem.messageId, responses) } } else null
                                                     )
                                                 }
-                                                // Text is selectable per block: each list item has its own selection container, so a
-                                                // selection never outlives the item when it scrolls away (one container spanning many
-                                                // items crashed). Interactive blocks (tool cards, web views, media) keep their own gestures.
-                                                val selectable = when (feedItem.block) {
-                                                    is MarkdownBlock.Paragraph, is MarkdownBlock.Header, is MarkdownBlock.Bullet,
-                                                    is MarkdownBlock.Numbered, is MarkdownBlock.Task, is MarkdownBlock.Blockquote,
-                                                    is MarkdownBlock.Alert, is MarkdownBlock.Table -> true
-                                                    else -> false
-                                                }
-                                                CompositionLocalProvider(ai.antigem.ui.components.LocalWebViewSlot provides feedItem.key) {
-                                                    if (selectable) SelectionContainer { blockView() } else blockView()
+                                                // The chat's text selection (feedselect): text, code and details blocks flow
+                                                // together across blocks and messages; a tool card is an island of its own (a
+                                                // selection in the reply skips it, one started in it stays in it); thinking,
+                                                // media and the rest take no part.
+                                                val island = feedItem.block is MarkdownBlock.AgentTool
+                                                CompositionLocalProvider(
+                                                    ai.antigem.ui.components.LocalWebViewSlot provides feedItem.key,
+                                                    LocalFeedItem provides if (island || feedItem.block.isFeedText) feedItem.key else null,
+                                                    LocalFeedIsland provides if (island) feedItem.key else null
+                                                ) {
+                                                    blockView()
                                                 }
                                             }
                                         }
@@ -2930,35 +3027,37 @@ fun ChatScreen(
                                             )
                                         }
                                         is ChatFeedItem.StreamingMessage -> {
-                                            MessageBubble(
-                                                message = feedItem.message,
-                                                modelId = selectedModelId,
-                                                showStats = showMessageStats,
-                                                isDevModeEnabled = isDevModeEnabled,
-                                                onApproveTool = { toolCall, msgId ->
-                                                    viewModel.approveAndExecuteTerminalTool(toolCall, msgId)
-                                                },
-                                                onRejectTool = { toolCall, msgId ->
-                                                    if (toolCall.toolType == ToolType.ASK_CHOICE) {
-                                                        viewModel.cancelUserChoices(toolCall, msgId)
-                                                    } else {
-                                                        viewModel.rejectTerminalTool(toolCall, msgId)
-                                                    }
-                                                },
-                                                onTerminateTool = { toolCall, msgId ->
-                                                    viewModel.terminateRunningTerminalTool(toolCall, msgId)
-                                                },
-                                                onSubmitChoices = { toolCall, msgId, responses, summaryPayload ->
-                                                    viewModel.submitUserChoices(toolCall, msgId, responses, summaryPayload)
-                                                },
-                                                onSkipChoices = { toolCall, msgId, responses ->
-                                                    viewModel.skipUserChoices(toolCall, msgId, responses)
-                                                },
-                                                summarizingModelName = summarizingModelName,
-                                                pendingQueuedUserMessage = pendingQueuedUserMessage,
-                                                onShowArtifacts = { showArtifactsDrawer = true },
-                                                artifactsCount = artifacts.size
-                                            )
+                                            CompositionLocalProvider(LocalFeedItem provides feedItem.key) {
+                                                MessageBubble(
+                                                    message = feedItem.message,
+                                                    modelId = selectedModelId,
+                                                    showStats = showMessageStats,
+                                                    isDevModeEnabled = isDevModeEnabled,
+                                                    onApproveTool = { toolCall, msgId ->
+                                                        viewModel.approveAndExecuteTerminalTool(toolCall, msgId)
+                                                    },
+                                                    onRejectTool = { toolCall, msgId ->
+                                                        if (toolCall.toolType == ToolType.ASK_CHOICE) {
+                                                            viewModel.cancelUserChoices(toolCall, msgId)
+                                                        } else {
+                                                            viewModel.rejectTerminalTool(toolCall, msgId)
+                                                        }
+                                                    },
+                                                    onTerminateTool = { toolCall, msgId ->
+                                                        viewModel.terminateRunningTerminalTool(toolCall, msgId)
+                                                    },
+                                                    onSubmitChoices = { toolCall, msgId, responses, summaryPayload ->
+                                                        viewModel.submitUserChoices(toolCall, msgId, responses, summaryPayload)
+                                                    },
+                                                    onSkipChoices = { toolCall, msgId, responses ->
+                                                        viewModel.skipUserChoices(toolCall, msgId, responses)
+                                                    },
+                                                    summarizingModelName = summarizingModelName,
+                                                    pendingQueuedUserMessage = pendingQueuedUserMessage,
+                                                    onShowArtifacts = { showArtifactsDrawer = true },
+                                                    artifactsCount = artifacts.size
+                                                )
+                                            }
                                         }
                                         }
                                     }
@@ -2966,7 +3065,7 @@ fun ChatScreen(
                                     if (showWorkingRow) {
                                         item(key = "working_spinner", contentType = "working_spinner") {
                                             ai.antigem.ui.components.AgentWorkingSpinner(
-                                                color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else ai.antigem.ui.components.AgyAccent,
+                                                color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else if (ai.antigem.ui.dsh.isDshChatOnScreen()) ai.antigem.ui.components.DshAccent else ai.antigem.ui.components.AgyAccent,
                                                 compacting = (isClaudeChat && claudeCompacting) || (isAgyChat && agyCompacting),
                                                 // "Clauding" only in Claude chats
                                                 claude = isClaudeChat,
@@ -2980,6 +3079,7 @@ fun ChatScreen(
                                     item(key = "bottom_anchor") {
                                         Spacer(modifier = Modifier.height(16.dp))
                                     }
+                                }
                                 }
                         }
                     }
@@ -3006,6 +3106,9 @@ fun ChatScreen(
                             }
                         }
                     )
+
+                    // a long DeepSeek Harness chat: its earlier turns, read on a tap at the top (capture-free helper)
+                    ai.antigem.ui.dsh.DshEarlierTurnsChip(listState, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
 
                     // The user's prompts: the list and the previous / next arrows, opened by the Prompts chip in the
                     // agent's chip row. Only listState and feedItems, already used here (this lambda is at its capture limit)
@@ -3034,6 +3137,7 @@ fun ChatScreen(
                             isClaudeChat -> viewModel.claudeBackend.refreshInfoForChat()
                             isCodexChat -> viewModel.codexBackend.refreshSkills()
                             isOpenCodeChat -> viewModel.openCodeBackend.refreshSlashCommands()
+                            ai.antigem.ui.dsh.dshChatOnScreenNow() -> viewModel.dshBackend.refreshSkills()
                             systemConnectionState.isHubOnline -> ai.antigem.data.remote.SlashCommandsCache.refresh(agyHubUrl)
                         }
                     }
@@ -3057,7 +3161,7 @@ fun ChatScreen(
                     // a Claude command that needs no argument runs on tap (when nothing else is typed and no turn runs);
                     // Antigravity's /compact too (its other commands list no arguments, yet most take a task)
                     val slashRunsOnTap: (ai.antigem.data.remote.SlashCommandItem) -> Boolean = { item ->
-                        (isClaudeChat || (isCodexChat && item.type == "command") ||
+                        (isClaudeChat || ((isCodexChat || ai.antigem.ui.dsh.dshChatOnScreenNow()) && item.type == "command") ||
                             (isAgyChat && item.type == "command" && item.name.equals(ai.antigem.data.remote.SlashCommandsCache.COMPACT, ignoreCase = true))) &&
                             item.type != "app" && item.type != "plugin" && item.type != "custom" && item.argumentHint.isBlank() &&
                             (slash == null || slash.nothingBefore) && !isActivelyRunning && attachments.isEmpty()
@@ -3080,6 +3184,12 @@ fun ChatScreen(
                                 val codexCmd = if (isCodexChat && item.type == "app") viewModel.codexBackend.appCommand(item.command) else null
                                 val agyContext = isAgyChat && item.type == "app" && item.name == ai.antigem.data.remote.SlashCommandsCache.APP_CONTEXT
                                 when {
+                                    item.type == "app" && ai.antigem.ui.dsh.dshChatOnScreenNow() -> {
+                                        inputState.setTextAndPlaceCursorAtEnd(before)
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        ai.antigem.ui.dsh.runDshAppCommand(item.command) { showModelSelector = true }
+                                    }
                                     agyContext -> {
                                         inputState.setTextAndPlaceCursorAtEnd(before)
                                         focusManager.clearFocus(force = true)
@@ -3321,8 +3431,12 @@ fun ChatScreen(
                 }
 
                 // Agent prompts docked above the input (both agents): permission requests, then questions
-                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat) {
-                    if (isCodexChat) {
+                val dshPendingNow = viewModel.dshBackend.pendingApprovals.collectAsState().value
+                val dshOnScreen = ai.antigem.ui.dsh.isDshChatOnScreen()
+                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen) {
+                    if (dshOnScreen) {
+                        ai.antigem.ui.dsh.dshApprovalItems(dshPendingNow, viewModel.dshBackend, messages)
+                    } else if (isCodexChat) {
                         ai.antigem.ui.codex.codexApprovalItems(codexPending, viewModel.codexBackend, messages)
                     } else if (isOpenCodeChat) {
                         ai.antigem.ui.opencode.openCodeApprovalItems(openCodePending, viewModel.openCodeBackend)
@@ -3346,7 +3460,9 @@ fun ChatScreen(
                 ) {
                     ai.antigem.ui.agents.AgentApprovalPanel(
                         items = approvalItems.ifEmpty { lastApprovalItems[0] },
-                        onAllowAll = if (isCodexChat) {
+                        onAllowAll = if (dshOnScreen) {
+                            { dshPendingNow.forEach { viewModel.dshBackend.approve(it.key) } }
+                        } else if (isCodexChat) {
                             { codexPending.forEach { viewModel.codexBackend.approve(it.key) } }
                         } else if (isOpenCodeChat) {
                             { openCodePending.forEach { viewModel.openCodeBackend.replyPermission(it.id, "once") } }
@@ -3355,7 +3471,9 @@ fun ChatScreen(
                         } else {
                             { viewModel.approveAllPendingTools(pendingApprovals) }
                         },
-                        onDenyAll = if (isCodexChat) {
+                        onDenyAll = if (dshOnScreen) {
+                            { dshPendingNow.forEach { viewModel.dshBackend.deny(it.key) } }
+                        } else if (isCodexChat) {
                             { codexPending.forEach { viewModel.codexBackend.deny(it.key) } }
                         } else if (isOpenCodeChat) {
                             { openCodePending.forEach { viewModel.openCodeBackend.replyPermission(it.id, "reject") } }
@@ -3434,6 +3552,9 @@ fun ChatScreen(
                     if (ai.antigem.ui.local.isLocalChatOnScreen()) {
                         ai.antigem.ui.local.LocalControlsStripOnScreen()
                     }
+                    if (ai.antigem.ui.dsh.isDshChatOnScreen()) {
+                        ai.antigem.ui.dsh.DshControlsStripOnScreen()
+                    }
                     // Antigravity chat: permission preset, thinking level, context window
                     if (isAgyChat && !isReadOnlyChat) {
                         AgyControlsStrip(
@@ -3446,6 +3567,12 @@ fun ChatScreen(
                             },
                             onCompact = agyCompact
                         )
+                    }
+
+                    // a Teams member's chat: who it is (tap opens the member's page)
+                    if (!isInFloatingWindow) {
+                        ai.antigem.ui.teams.TeamMemberStrip(vm = viewModel, chatId = currentConv?.id)
+                        ai.antigem.ui.teams.TeamChatMenuDialogs(viewModel)
                     }
 
                     // Jarvis chat: its command strip (mission, teams' tasks, voice replies, autopilot)
@@ -3485,10 +3612,16 @@ fun ChatScreen(
                 // Chat Input Bar with Bottom Model & Thinking Selector Pills (Claude Android Style)
                 if (!isReadOnlyChat) ChatInputBar(
                     isOnline = if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.local.localStateOnScreen() == ai.antigem.data.agent.local.LocalState.READY
+                        else if (ai.antigem.ui.dsh.isDshChatOnScreen()) !ai.antigem.ui.dsh.dshStateOnScreen().isBlocking
                         else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.OFFLINE && codexState != ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED && codexState != ai.antigem.data.agent.codex.CodexState.DISABLED && codexState != ai.antigem.data.agent.codex.CodexState.OUTDATED
                         else if (isOpenCodeChat) !openCodeState.isBlocking else if (isClaudeChat) !claudeState.isBlocking else systemConnectionState.canSend,
-                    isAuth = if (ai.antigem.ui.local.isLocalChatOnScreen()) true else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.SIGNED_OUT else if (isOpenCodeChat) true else if (isClaudeChat) claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNED_OUT && claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNING_IN else systemConnectionState.isAuth,
+                    isAuth = if (ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) true else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.SIGNED_OUT else if (isOpenCodeChat) true else if (isClaudeChat) claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNED_OUT && claudeChatState != ai.antigem.data.agent.claude.ClaudeStatus.SIGNING_IN else systemConnectionState.isAuth,
                     offlineMessage = if (ai.antigem.ui.local.isLocalChatOnScreen()) L.chat.screen.downloadTheRuntimeAndAModel2
+                    else if (ai.antigem.ui.dsh.isDshChatOnScreen()) when (ai.antigem.ui.dsh.dshStateOnScreen()) {
+                        ai.antigem.data.agent.dsh.DshState.NOT_INSTALLED -> L.chat.screen.dshIsNotInstalledOnThe
+                        ai.antigem.data.agent.dsh.DshState.DISABLED, ai.antigem.data.agent.dsh.DshState.OUTDATED -> L.chat.screen.restartTheServerToUseDsh
+                        else -> L.chat.screen.theServerIsOfflineStartIt
+                    }
                     else if (isCodexChat) when (codexState) {
                         ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED -> L.chat.screen.codexIsNotInstalledOnThe
                         ai.antigem.data.agent.codex.CodexState.DISABLED, ai.antigem.data.agent.codex.CodexState.OUTDATED -> L.chat.screen.restartTheServerToUseCodex
@@ -3524,6 +3657,13 @@ fun ChatScreen(
                     isStreaming = isActivelyRunning,
                     isBackgroundActive = isBackgroundActive,
                     onSendMessage = { text ->
+                        // dsh's "/model", "/settings"…: the app's screens
+                        if (attachments.isEmpty() && ai.antigem.ui.dsh.runDshAppCommand(text) { showModelSelector = true }) {
+                            viewModel.clearDraft(activeConversationKey)
+                            inputState.clearText()
+                            inputExpanded = false
+                            return@ChatInputBar
+                        }
                         val appCmd = if (isClaudeChat && attachments.isEmpty()) viewModel.claudeBackend.appCommand(text) else null
                         val codexCmd = if (isCodexChat && attachments.isEmpty()) viewModel.codexBackend.appCommand(text) else null
                         if (codexCmd != null) {
@@ -3571,9 +3711,9 @@ fun ChatScreen(
                     onAddAttachment = { viewModel.addAttachment(it) },
                     onAttachClick = { showAttachmentSelector = true },
                     isTranscribingAudio = isTranscribingAudio,
-                    speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || ai.antigem.ui.local.isLocalChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
-                    // Claude, Codex and the on-device chat cannot take audio: a voice note becomes text
-                    voiceNotesAsText = isClaudeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen(),
+                    speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
+                    // Claude, Codex, dsh and the on-device chat cannot take audio: a voice note becomes text
+                    voiceNotesAsText = isClaudeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen(),
                     // dictation everywhere (the phone or Claude turns speech into text); voice notes (audio the model
                     // hears) only for Antigravity: Claude, Codex, OpenCode and the on-device chat take no audio
                     voiceEnabled = true,
@@ -3664,6 +3804,8 @@ fun ChatScreen(
             viewModel.codexBackend,
             onOpenSettings = { openCodexSettings = true; showSettingsDialog = true }
         ) { showModelSelector = false }
+    } else if (showModelSelector && ai.antigem.ui.dsh.isDshChatOnScreen()) {
+        ai.antigem.ui.dsh.DshModelSheetOnScreen { showModelSelector = false }
     } else if (showModelSelector && ai.antigem.ui.local.isLocalChatOnScreen()) {
         ai.antigem.ui.local.LocalModelSheet(
             viewModel.localBackend,
@@ -3863,6 +4005,8 @@ fun ChatScreen(
             initialOpenCodePage = openCodeSettingsPage,
             codex = viewModel.codexBackend,
             initialCodexPage = codexSettingsPage,
+            dsh = viewModel.dshBackend,
+            initialDshPage = ai.antigem.ui.dsh.DshScreen.settingsPage,
             initialSection = requestedSettingsSection
                 ?: if (openOpenCodeSettings) ai.antigem.ui.settings.SettingsSection.OPENCODE
                 else if (openCodexSettings) ai.antigem.ui.settings.SettingsSection.CODEX else null,
@@ -3881,6 +4025,7 @@ fun ChatScreen(
                 openCodeSettingsPage = null
                 openCodexSettings = false
                 codexSettingsPage = null
+                ai.antigem.ui.dsh.DshScreen.settingsPage = null
             }
         )
     }
@@ -3889,19 +4034,7 @@ fun ChatScreen(
         ai.antigem.ui.claude.ClaudeLoginDialog(viewModel.claudeAccount) { showClaudeLogin = false }
     }
 
-    // asked once the local environment (rootfs) is installed, before the local server starts
-    // First-launch setup, one full-screen step at a time: the agents, then the terminal icon (that one waits for the
-    // agent choice so the two never show at once). The steps are numbered while both are still to do.
-    val agentStepPending = !hasChosenAgents &&
-        (isLocalToolsInstalled || ai.antigem.data.local.LocalEnvironmentManager.isInstalled(context) || AuthPreferences.currentRemoteMode)
-    val launcherStepPending = !hasSeenTerminalLauncherOnboarding && !isInFloatingWindow
-    var setupSteps by remember { mutableStateOf(0) }
-    LaunchedEffect(agentStepPending, launcherStepPending) {
-        if (agentStepPending && launcherStepPending) setupSteps = 2
-    }
-    if (agentStepPending) {
-        ai.antigem.ui.agents.AgentChoiceDialog(step = 1, total = if (launcherStepPending) 2 else 1) { viewModel.applyAgents(it) }
-    }
+    // (the first-launch agent choice, Terminal icon and Gemmy questions are steps of the setup now, see OnboardingHost)
     if (isApplyingAgents) {
         ai.antigem.ui.agents.AgentsApplyingDialog()
     }
@@ -3955,6 +4088,15 @@ fun ChatScreen(
                 scope.launch { drawerState.close() }
                 openCodexSettings = true
                 showSettingsDialog = true
+            },
+            dsh = agentEntries.firstOrNull { it.agent == ai.antigem.domain.model.AgentKind.DSH },
+            dshFacts = listOfNotNull(
+                viewModel.dshBackend.status.value?.version?.takeIf { it.isNotBlank() }?.let { "dsh $it" },
+                viewModel.dshBackend.status.value?.route?.takeIf { it.isNotBlank() }
+            ),
+            onDshSettings = {
+                scope.launch { drawerState.close() }
+                ai.antigem.ui.dsh.openDshSettings()
             }
         )
     }
@@ -4007,6 +4149,8 @@ fun ChatScreen(
                 Column {
                     Text(
                         text = when {
+                            ai.antigem.ui.dsh.dshChatOnScreenNow() && action.type != MessageActionType.EDIT ->
+                                L.chat.screen.theSameQuestionIsSentAgain
                             (isClaudeChat || isOpenCodeChat || isCodexChat) && action.type == MessageActionType.EDIT ->
                                 L.chat.screen.thisChatGoesBackToRight
                             isClaudeChat || isOpenCodeChat || isCodexChat ->
@@ -4280,55 +4424,6 @@ fun ChatScreen(
         RawPayloadDialog(
             payloadJson = showRawPayloadDialog!!,
             onDismiss = { showRawPayloadDialog = null }
-        )
-    }
-
-    // Terminal Launcher First-Launch Onboarding Dialog: tells users the separate terminal icon exists,
-    // with "hidden" preselected (the icon is off by default; most users only need the in-app terminal)
-    if (launcherStepPending && hasChosenAgents && !agentStepPending) {
-        ai.antigem.ui.onboarding.TerminalLauncherOnboardingDialog(
-            step = if (setupSteps == 2) 2 else 1,
-            total = if (setupSteps == 2) 2 else 1,
-            initialEnabled = remember(context) { ai.antigem.data.preferences.TerminalLauncherManager.isLauncherEnabled(context) },
-            initialStyle = remember(context) { ai.antigem.data.preferences.TerminalLauncherManager.getLauncherStyle(context) },
-            onConfirm = { enabled, style ->
-                scope.launch {
-                    viewModel.authPreferences.setTerminalLauncherEnabled(enabled)
-                    viewModel.authPreferences.setTerminalLauncherStyle(style)
-                    viewModel.authPreferences.setHasSeenTerminalLauncherOnboarding(true)
-                    ai.antigem.data.preferences.TerminalLauncherManager.applyLauncherSetting(
-                        context = context,
-                        enabled = enabled,
-                        style = style
-                    )
-                }
-            },
-            onDismiss = {
-                scope.launch {
-                    viewModel.authPreferences.setHasSeenTerminalLauncherOnboarding(true)
-                }
-            }
-        )
-    }
-
-    // "Meet Gemmy": once the whole first-launch setup is done and the user is in chat, ask once whether to show the
-    // floating buddy (on by default, can be turned off right there). Gemmy itself only appears after this is answered.
-    val gemmyIntroDue = !hasSeenGemmyIntro && hasChosenAgents && !agentStepPending && !launcherStepPending &&
-        !isApplyingAgents && !isInFloatingWindow
-    var showGemmyIntro by remember { mutableStateOf(false) }
-    LaunchedEffect(gemmyIntroDue) {
-        if (gemmyIntroDue) delay(700) // let the chat settle after the setup steps
-        showGemmyIntro = gemmyIntroDue
-    }
-    if (showGemmyIntro && gemmyIntroDue) {
-        ai.antigem.ui.onboarding.GemmyIntroDialog(
-            onConfirm = { enabled ->
-                showGemmyIntro = false
-                scope.launch {
-                    viewModel.authPreferences.setGemmyEnabled(enabled)
-                    viewModel.authPreferences.setHasSeenGemmyIntro(true)
-                }
-            }
         )
     }
 
@@ -4764,4 +4859,58 @@ internal fun resolveChatFileLink(path: String, workspaceUri: String?): String {
     }
     return (drive ?: "") + "/" + parts.joinToString("/")
 }
+
+/**
+ * The chat's item keys → places, for its text selection: built on the first lookup after the feed changed (so only while
+ * text is selected), not on every streamed word.
+ */
+private class FeedIndex {
+    private var list: List<ChatFeedItem>? = null
+    private var map: HashMap<String, Int> = HashMap()
+
+    fun indexOf(items: List<ChatFeedItem>, key: String): Int {
+        if (items !== list) {
+            map = HashMap<String, Int>(items.size * 2).apply { items.forEachIndexed { i, item -> put(item.key, i) } }
+            list = items
+        }
+        return map[key] ?: -1
+    }
+}
+
+/**
+ * An item's text as shown, for copying a selection over an item that was never on screen ([format]: Markdown inline
+ * text → shown text). Tool cards, thinking and the rest give nothing (a selection in the reply skips them).
+ */
+private fun feedItemPlainText(item: ChatFeedItem, format: (String) -> String): String? = when (item) {
+    is ChatFeedItem.User -> item.message.content.trim().takeIf { it.isNotEmpty() }
+    is ChatFeedItem.StreamingMessage -> ai.antigem.ui.components.MemoryBlocks.strip(item.message.content).takeIf { it.isNotEmpty() }
+    is ChatFeedItem.AssistantBlock -> item.block.feedPlainText(format)
+    else -> null
+}
+
+/** The first and last text item of the reply (or the user message) at [index], for Select all; tool cards are skipped. */
+private fun feedReplyBounds(feedItems: List<ChatFeedItem>, index: Int, key: String): Pair<String, String>? {
+    val item = feedItems.getOrNull(index) ?: return null
+    return when (item) {
+        is ChatFeedItem.User, is ChatFeedItem.StreamingMessage -> key to key
+        is ChatFeedItem.AssistantBlock -> {
+            // a reply's rows are next to each other (its blocks, thinking and folded step pills): walk out from here
+            val msgId = item.messageId
+            fun sameReply(i: Int) = when (val f = feedItems.getOrNull(i)) {
+                is ChatFeedItem.AssistantBlock -> f.messageId == msgId
+                is ChatFeedItem.AssistantThinking -> f.messageId == msgId
+                is ChatFeedItem.StepGroup -> f.steps.firstOrNull()?.messageId == msgId
+                else -> false
+            }
+            var a = index
+            while (sameReply(a - 1)) a--
+            var b = index
+            while (sameReply(b + 1)) b++
+            val texts = (a..b).mapNotNull { i -> (feedItems[i] as? ChatFeedItem.AssistantBlock)?.takeIf { it.block.isFeedText } }
+            if (texts.isEmpty()) key to key else texts.first().key to texts.last().key
+        }
+        else -> null
+    }
+}
+
 

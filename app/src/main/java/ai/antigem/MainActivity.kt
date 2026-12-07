@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
@@ -41,7 +42,9 @@ enum class AppViewMode {
     /** Private Space: passwords, API keys, 2FA and private notes, encrypted; composed only while shown */
     PRIVATE_SPACE,
     /** The Network Interceptor: capture apps' traffic, inspect, edit and resend (kept once opened, like Run) */
-    NETWORK
+    NETWORK,
+    /** Teams: AI members and their chats (docs/teams), kept once opened */
+    TEAMS
 } 
 
 class MainActivity : ComponentActivity() {
@@ -112,6 +115,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         instanceRef = java.lang.ref.WeakReference(this)
         ai.antigem.data.jarvis.JarvisPreferences.init(this)
+        // new user (the first-launch setup shows) or not: read before the first frame
+        ai.antigem.ui.onboarding.FirstSetup.init(this)
         ai.antigem.data.context.GlobalContext.init(this)
         ai.antigem.data.memory.AgentMemory.init(this)
         ai.antigem.data.egm.EgmManager.init(this)
@@ -144,6 +149,7 @@ class MainActivity : ComponentActivity() {
         ai.antigem.data.netcap.NetcapFeature.init(this)
         ai.antigem.data.remote.AndroidLocalBridgeServer.instance.start(this)
         ai.antigem.data.jarvis.JarvisController.attach(application, chatViewModel)
+        ai.antigem.data.teams.TeamCore.attach(application, chatViewModel)
         // Jarvis over other apps (Settings → Jarvis → Screen & look → Float over other apps)
         ai.antigem.ui.jarvis.JarvisFloating.attach(this)
         // the pet over other apps (Settings → Pets → Outside AntiGem)
@@ -221,6 +227,7 @@ class MainActivity : ComponentActivity() {
                     "NOTES" -> AppViewMode.NOTES
                     "FILES" -> AppViewMode.FILES
                     "RUN" -> AppViewMode.RUN
+                    "TEAMS" -> AppViewMode.TEAMS
                     "NETWORK" -> if (ai.antigem.data.netcap.NetcapFeature.isActive(this@MainActivity)) AppViewMode.NETWORK else AppViewMode.CHAT
                     else -> AppViewMode.CHAT
                 }
@@ -276,6 +283,11 @@ class MainActivity : ComponentActivity() {
                             currentViewMode = AppViewMode.RUN
                         }
 
+                        "TEAMS" -> {
+                            previousViewMode = currentViewMode
+                            currentViewMode = AppViewMode.TEAMS
+                        }
+
                         "NETWORK" -> if (ai.antigem.data.netcap.NetcapFeature.isActive(this@MainActivity)) {
                             previousViewMode = currentViewMode
                             currentViewMode = AppViewMode.NETWORK
@@ -313,6 +325,9 @@ class MainActivity : ComponentActivity() {
             // off: the pills only keep above the keyboard, not above the chat's input box (Settings → Appearance)
             val switcherKeepAboveInput by switcherPrefs.floatingSwitcherKeepAboveInput
                 .collectAsState(initial = switcherPrefs.getFloatingSwitcherKeepAboveInputSync())
+            // locked: dragging either pill moves nothing (the open switcher's lock button or Settings → Appearance)
+            val switcherLocked by switcherPrefs.floatingSwitcherLocked
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherLockedSync())
             val switcherTapOpensOverview = pageOverviewMode == "SWITCHER"
             val overviewPillEnabled = pageOverviewMode == "OWN_PILL"
             val floatingSwitcherScale by switcherPrefs.floatingSwitcherScale
@@ -352,21 +367,13 @@ class MainActivity : ComponentActivity() {
             }
 
             // The app in a community language: its update is looked for in the background each time the app comes to the
-            // foreground (at most every 30 minutes), and offered only once the app's own check is done and its dialog is
-            // closed (one dialog at a time)
+            // foreground (at most every 30 minutes), and offered through the start-up queue below (one dialog at a time)
             androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) {
                 ai.antigem.i18n.LanguageUpdateCheck.start(this@MainActivity)
             }
             val languageUpdateOffer = ai.antigem.i18n.LanguageUpdateCheck.offer
-            var languageUpdateTurn by remember { mutableStateOf(false) }
-            LaunchedEffect(appUpdateCheckDone, pendingUpdateInfo == null, showBetaOffNotice, languageUpdateOffer) {
-                languageUpdateTurn = false
-                if (appUpdateCheckDone && pendingUpdateInfo == null && !showBetaOffNotice && languageUpdateOffer != null) {
-                    // a moment after the app's dialog closed, so it doesn't look like the same dialog coming back
-                    kotlinx.coroutines.delay(600)
-                    languageUpdateTurn = true
-                }
-            }
+            // the first-launch setup is done (or was never needed): until then it is the only thing on screen
+            val setupDone by ai.antigem.ui.onboarding.FirstSetup.done.collectAsState()
 
             LaunchedEffect(isFloatingDiagnosticsEnabled) {
                 if (isFloatingDiagnosticsEnabled) {
@@ -395,15 +402,17 @@ class MainActivity : ComponentActivity() {
 
             val context = androidx.compose.ui.platform.LocalContext.current
             val view = androidx.compose.ui.platform.LocalView.current
-            DisposableEffect(currentViewMode, useDarkTheme) {
+            // the terminal's bar icons: white on a dark terminal, dark on a light one (the light themes with a wallpaper)
+            val terminalIsLight = ai.antigem.theme.AppColors.terminalIsLight
+            DisposableEffect(currentViewMode, useDarkTheme, terminalIsLight) {
                 val window = (context as? android.app.Activity)?.window
                 if (window != null && !view.isInEditMode) {
                     val insetsController = androidx.core.view.WindowCompat.getInsetsController(window, view)
                     if (currentViewMode == AppViewMode.TERMINAL) {
                         window.statusBarColor = android.graphics.Color.TRANSPARENT
                         window.navigationBarColor = android.graphics.Color.TRANSPARENT
-                        insetsController.isAppearanceLightStatusBars = false
-                        insetsController.isAppearanceLightNavigationBars = false
+                        insetsController.isAppearanceLightStatusBars = terminalIsLight
+                        insetsController.isAppearanceLightNavigationBars = terminalIsLight
                     } else {
                         val bgArgb =
                             if (useDarkTheme) ai.antigem.theme.ClaudeDarkBg.toArgb() else ai.antigem.theme.ClaudeCream.toArgb()
@@ -431,9 +440,13 @@ class MainActivity : ComponentActivity() {
             }
             var hasSkippedInstaller by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
-            // Remote mode runs everything on the server: nothing to install on the phone
-            val showFullScreenInstaller = !isInstalledState && !hasSkippedInstaller &&
-                !ai.antigem.data.preferences.AuthPreferences.currentRemoteMode
+            // After the first setup, the install screen again only for someone who has nothing installed and didn't pick
+            // something else in the setup (skip, a server, a PC). Remote mode runs everything on the server: nothing to
+            // install on the phone.
+            val showFullScreenInstaller = setupDone && !isInstalledState && !hasSkippedInstaller &&
+                !ai.antigem.data.preferences.AuthPreferences.currentRemoteMode && ai.antigem.ui.onboarding.FirstSetup.linux == null
+            // the welcome page's "newer version" card opened the update dialog
+            var setupUpdateOpen by remember { mutableStateOf(false) }
 
             // chat messages divide the app text size out again (Settings → Appearance; see AppFontScale)
             androidx.compose.runtime.CompositionLocalProvider(ai.antigem.theme.LocalAppFontScale provides appFontScale) {
@@ -442,7 +455,46 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    if (showPermissionsDialog) {
+                    // The first setup, then the app: when the setup's last button is pressed it shrinks away as the app
+                    // grows in (a single screen, nothing on top of it)
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = setupDone,
+                        transitionSpec = {
+                            (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(420, delayMillis = 140)) +
+                                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(520, delayMillis = 100, easing = ai.antigem.ui.onboarding.EnterEasing), initialScale = 1.06f)) togetherWith
+                                (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(260)) +
+                                    androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(300, easing = ai.antigem.ui.onboarding.ExitEasing), targetScale = 0.92f))
+                        },
+                        label = "setupToApp"
+                    ) { appReady ->
+                    if (!appReady) {
+                        ai.antigem.ui.onboarding.OnboardingHost(
+                            viewModel = chatViewModel,
+                            updateInfo = pendingUpdateInfo,
+                            onOpenUpdate = { setupUpdateOpen = true },
+                            onFinished = { linux ->
+                                // what the setup did: notifications allowed, Linux installed (or another choice made)
+                                showPermissionsDialog = !ai.antigem.ui.components.PermissionUtils.hasNotificationPermission(context)
+                                isInstalledState = ai.antigem.data.local.LocalEnvironmentManager.isInstalled(context)
+                                hasSkippedInstaller = true
+                                when (linux) {
+                                    ai.antigem.ui.onboarding.FirstSetup.Linux.SERVER -> chatViewModel.requestSettingsSection("SERVERS")
+                                    ai.antigem.ui.onboarding.FirstSetup.Linux.PC -> chatViewModel.requestSettingsSection("CONNECT_PC")
+                                    else -> Unit
+                                }
+                            }
+                        )
+                        // a newer app version during the setup: from the welcome page's card, or at once when it is critical
+                        pendingUpdateInfo?.takeIf { setupUpdateOpen || it.isCritical }?.let { updateInfo ->
+                            ai.antigem.ui.updater.AppUpdateDialog(
+                                updateInfo = updateInfo,
+                                onDismiss = {
+                                    setupUpdateOpen = false
+                                    pendingUpdateInfo = null
+                                }
+                            )
+                        }
+                    } else if (showPermissionsDialog) {
                         ai.antigem.ui.components.AppPermissionsDialog(
                             onDismissOrCompleted = {
                                 showPermissionsDialog = false
@@ -451,25 +503,26 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     } else if (showFullScreenInstaller) {
-                        BackHandler {
-                            hasSkippedInstaller = true
-                        }
-                        ai.antigem.ui.settings.FullScreenLocalToolsInstaller(
+                        ai.antigem.ui.onboarding.LinuxInstallScreen(
                             authPreferences = chatViewModel.authPreferences,
-                            onSkip = { hasSkippedInstaller = true },
-                            onComplete = {
-                                isInstalledState = true
+                            onFinished = { linux ->
+                                isInstalledState = ai.antigem.data.local.LocalEnvironmentManager.isInstalled(context)
                                 hasSkippedInstaller = true
-                                // before the first agent choice the server waits (the choice dialog starts it)
-                                if (ai.antigem.data.local.LocalServerManager.hasServerScript(context) &&
+                                ai.antigem.ui.onboarding.FirstSetup.setLinux(linux)
+                                when (linux) {
+                                    ai.antigem.ui.onboarding.FirstSetup.Linux.SERVER -> chatViewModel.requestSettingsSection("SERVERS")
+                                    ai.antigem.ui.onboarding.FirstSetup.Linux.PC -> chatViewModel.requestSettingsSection("CONNECT_PC")
+                                    else -> Unit
+                                }
+                                // installed now: the server starts (the agents were chosen before)
+                                if (isInstalledState && ai.antigem.data.local.LocalServerManager.hasServerScript(context) &&
                                     ai.antigem.data.agent.AgentPreferences.hasChosenSync(context)
                                 ) {
-                                    ai.antigem.data.local.LocalServerManager.startServer(
-                                        context,
-                                        forceRestart = false
-                                    )
+                                    ai.antigem.data.local.LocalServerManager.startServer(context, forceRestart = false)
                                 }
-                            }
+                            },
+                            // Back: not now (asked again at the next start)
+                            onLater = { hasSkippedInstaller = true }
                         )
                     } else {
                         BackHandler(enabled = currentViewMode != AppViewMode.CHAT && currentViewMode != AppViewMode.BROWSER) {
@@ -498,11 +551,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        // TalkBack only: without it the native views stay as they are (no extra work when the overview opens)
+                        val talkBackOn = ai.antigem.ui.components.rememberTalkBackOn()
                         CompositionLocalProvider(
-                            ai.antigem.ui.components.LocalAppFocusCoordinator provides focusCoordinator
+                            ai.antigem.ui.components.LocalAppFocusCoordinator provides focusCoordinator,
+                            // the page overview covers the pages: their native views (terminal, editor, WebView) leave TalkBack too
+                            ai.antigem.ui.components.LocalCoveredForTalkBack provides (showPageOverview && talkBackOn)
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
-                                ai.antigem.ui.live.LiveAgentOverlay()
                                 // Persistent Chat Screen (Never destroyed on toggle)
                                 Box(
                                     modifier = Modifier
@@ -514,8 +570,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.CHAT)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.CHAT && !showPageOverview)
                                 ) {
                                     ChatScreen(
                                         viewModel = chatViewModel,
@@ -554,8 +610,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.IDE, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.IDE)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.IDE && !showPageOverview)
                                 ) {
                                     IdeScreen(
                                         viewModel = chatViewModel,
@@ -589,8 +645,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.TERMINAL, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.TERMINAL)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.TERMINAL && !showPageOverview)
                                 ) {
                                     if (currentViewMode == AppViewMode.TERMINAL || (hasEverOpenedTerminal && terminalSessions.isNotEmpty())) {
                                         ai.antigem.ui.components.LocalTerminalContent(
@@ -620,8 +676,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.BROWSER, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.BROWSER)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.BROWSER && !showPageOverview)
                                 ) {
                                     BrowserScreen(
                                         isVisible = currentViewMode == AppViewMode.BROWSER,
@@ -643,8 +699,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.NOTES, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.NOTES)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.NOTES && !showPageOverview)
                                 ) {
                                     ai.antigem.ui.notes.NotesScreen(
                                         isVisible = currentViewMode == AppViewMode.NOTES,
@@ -668,8 +724,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.FILES, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.FILES)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.FILES && !showPageOverview)
                                 ) {
                                     if (hasEverOpenedFiles) {
                                         ai.antigem.ui.files.FileExplorer(
@@ -726,8 +782,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.RUN, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.RUN)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.RUN && !showPageOverview)
                                 ) {
                                     if (hasEverOpenedRun) {
                                         ai.antigem.ui.run.RunScreen(
@@ -813,7 +869,7 @@ class MainActivity : ComponentActivity() {
                                             translationX = if (isVisible) 0f else 20000f
                                         }
                                         .pageSnapshotSource(AppViewMode.NETWORK, pageOverviewInUse)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.NETWORK)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.NETWORK && !showPageOverview)
                                 ) {
                                     if (hasEverOpenedNetwork) {
                                         ai.antigem.ui.netcap.NetworkScreen(
@@ -832,10 +888,51 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
+                                // Teams (docs/teams): composed once opened, then kept; a member strip or the pet can ask for it
+                                var hasEverOpenedTeams by remember { mutableStateOf(false) }
+                                if (currentViewMode == AppViewMode.TEAMS) hasEverOpenedTeams = true
+                                val teamsWanted by ai.antigem.ui.teams.TeamsNav.pageWanted.collectAsState()
+                                LaunchedEffect(teamsWanted) {
+                                    if (teamsWanted) {
+                                        if (currentViewMode != AppViewMode.TEAMS) {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.TEAMS
+                                        }
+                                        ai.antigem.ui.teams.TeamsNav.pageShown()
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val isVisible = currentViewMode == AppViewMode.TEAMS
+                                            alpha = if (isVisible) 1f else 0f
+                                            translationX = if (isVisible) 0f else 20000f
+                                        }
+                                        .pageSnapshotSource(AppViewMode.TEAMS, pageOverviewInUse)
+                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.TEAMS && !showPageOverview)
+                                ) {
+                                    if (hasEverOpenedTeams) {
+                                        ai.antigem.ui.teams.TeamsScreen(
+                                            vm = chatViewModel,
+                                            isVisible = currentViewMode == AppViewMode.TEAMS,
+                                            onClose = {
+                                                currentViewMode =
+                                                    if (previousViewMode == AppViewMode.TEAMS) AppViewMode.CHAT else previousViewMode
+                                            },
+                                            onShowChat = {
+                                                previousViewMode = currentViewMode
+                                                currentViewMode = AppViewMode.CHAT
+                                            }
+                                        )
+                                    }
+                                }
+
                                 // Private Space (passwords, keys, private notes): composed only while it is the page shown, so nothing of
                                 // it exists off screen, and never pictured for the page overview (PageSnapshots skips it)
                                 if (currentViewMode == AppViewMode.PRIVATE_SPACE) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
+                                    // under the page overview: out of TalkBack's and the keyboard's reach
+                                    Box(modifier = Modifier.fillMaxSize().hiddenWhileOffscreen(!showPageOverview)) {
                                         ai.antigem.ui.privatespace.PrivateSpaceScreen(
                                             onClose = {
                                                 currentViewMode =
@@ -916,6 +1013,7 @@ class MainActivity : ComponentActivity() {
                                         "run" -> AppViewMode.RUN
                                         "private" -> AppViewMode.PRIVATE_SPACE
                                         "network" -> AppViewMode.NETWORK
+                                        "teams" -> AppViewMode.TEAMS
                                         else -> null
                                     }
                                     when {
@@ -955,6 +1053,10 @@ class MainActivity : ComponentActivity() {
                                     scale = floatingSwitcherScale,
                                     tapOpensOverview = switcherTapOpensOverview,
                                     onOpenOverview = togglePageOverview,
+                                    positionLocked = switcherLocked,
+                                    onPositionLockedChange = { locked ->
+                                        lifecycleScope.launch { switcherPrefs.saveFloatingSwitcherLocked(locked) }
+                                    },
                                     // the chat stays composed (moved off-screen) under other screens: use it only when shown
                                     bottomAreaTopPx = {
                                         if (currentViewMode == AppViewMode.CHAT && switcherKeepAboveInput) chatBottomAreaTop.value else null
@@ -992,6 +1094,10 @@ class MainActivity : ComponentActivity() {
                                         previousViewMode = currentViewMode
                                         currentViewMode = AppViewMode.NETWORK
                                     },
+                                    onNavigateToTeams = {
+                                        previousViewMode = currentViewMode
+                                        currentViewMode = AppViewMode.TEAMS
+                                    },
                                     onNavigateBack = switcherNavigateBack,
                                     onPositionSaved = { x, y ->
                                         chatViewModel.saveFloatingSwitcherPosition(x, y)
@@ -1012,6 +1118,7 @@ class MainActivity : ComponentActivity() {
                                         scale = overviewPillScale,
                                         tapOpensOverview = true,
                                         onOpenOverview = togglePageOverview,
+                                        positionLocked = switcherLocked,
                                         bottomAreaTopPx = {
                                             if (currentViewMode == AppViewMode.CHAT && switcherKeepAboveInput) chatBottomAreaTop.value else null
                                         },
@@ -1086,6 +1193,8 @@ class MainActivity : ComponentActivity() {
 
                                 // questions only the user may answer (Jarvis' looser approval modes, the AI reply language…)
                                 ai.antigem.ui.components.UserConfirmHost()
+                                // "Add to home screen" anywhere: the icon dialog first (Settings, chats, browser, mini apps)
+                                ai.antigem.ui.homescreen.ShortcutIconHost(fallback = true)
 
                                 // Real-time floating live diagnostics overlay (JVM Threads, OkHttp queues, connections, lag)
                                 if (isFloatingDiagnosticsEnabled) {
@@ -1124,47 +1233,107 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                // Centralized In-App Update Dialog
-                                pendingUpdateInfo?.let { updateInfo ->
-                                    ai.antigem.ui.updater.AppUpdateDialog(
-                                        updateInfo = updateInfo,
-                                        onDismiss = { pendingUpdateInfo = null }
-                                    )
+                                // The start-up notices, one at a time, a moment apart, never over another dialog (and never during
+                                // the first setup, which is on screen instead): the app's update, beta updates turned off, the
+                                // settings file rebuilt, the community language's update, then the ones for people who used the
+                                // app before the setup existed: the security review and the Terminal icon. When none is open or
+                                // waiting the app is "quiet" (StartupGate): the agy update question and the menu tip wait for that.
+                                val noticeScope = rememberCoroutineScope()
+                                val prefsForNotices = chatViewModel.authPreferences
+                                val securityReviewDone by prefsForNotices.hasCompletedSecurityReview.collectAsState(initial = true)
+                                val launcherQuestionDone by prefsForNotices.hasSeenTerminalLauncherOnboarding.collectAsState(initial = true)
+                                val gemmyIntroDone by prefsForNotices.hasSeenGemmyIntro.collectAsState(initial = true)
+                                // "Meet Gemmy" isn't asked after the setup any more (new users pick it on the setup's "Make it
+                                // yours" page). Someone from before who never answered it never saw Gemmy: it is marked as
+                                // answered with Gemmy off, so Settings → Pets' switch works for them (the pet needs both).
+                                LaunchedEffect(setupDone, gemmyIntroDone) {
+                                    if (setupDone && !gemmyIntroDone) {
+                                        prefsForNotices.setGemmyEnabled(false)
+                                        prefsForNotices.setHasSeenGemmyIntro(true)
+                                    }
                                 }
-
-                                // Beta updates turned off by this stable version (once, after the app's update dialog)
-                                if (showBetaOffNotice && appUpdateCheckDone && pendingUpdateInfo == null) {
-                                    ai.antigem.ui.updater.BetaOffNoticeDialog(onDismiss = {
+                                // answered now (their saved flag follows a moment later)
+                                var answeredNotices by remember { mutableStateOf(emptySet<String>()) }
+                                val otherDialogOpen = showNetworkInspectorDialog || showSwitcherToolsInstall || incomingFiles != null
+                                val dueNotice: String? = when {
+                                    !appUpdateCheckDone -> null
+                                    pendingUpdateInfo != null -> "update"
+                                    showBetaOffNotice -> "beta_off"
+                                    settingsResetNotice -> "settings_reset"
+                                    languageUpdateOffer != null -> "language"
+                                    !securityReviewDone && "security" !in answeredNotices -> "security"
+                                    !launcherQuestionDone && "terminal_icon" !in answeredNotices -> "terminal_icon"
+                                    else -> null
+                                }
+                                var shownNotice by remember { mutableStateOf<String?>(null) }
+                                LaunchedEffect(dueNotice, otherDialogOpen) {
+                                    if (dueNotice == null || otherDialogOpen) {
+                                        shownNotice = null
+                                        return@LaunchedEffect
+                                    }
+                                    if (shownNotice != dueNotice) {
+                                        // a calm moment first (and after the one before closed: not the same dialog coming back)
+                                        shownNotice = null
+                                        kotlinx.coroutines.delay(if (dueNotice == "update") 300 else 700)
+                                        shownNotice = dueNotice
+                                    }
+                                }
+                                SideEffect {
+                                    ai.antigem.ui.onboarding.StartupGate.set(appUpdateCheckDone && dueNotice == null && shownNotice == null && !otherDialogOpen)
+                                }
+                                when (shownNotice) {
+                                    "update" -> pendingUpdateInfo?.let { updateInfo ->
+                                        ai.antigem.ui.updater.AppUpdateDialog(
+                                            updateInfo = updateInfo,
+                                            onDismiss = { pendingUpdateInfo = null }
+                                        )
+                                    }
+                                    // beta updates turned off by this stable version (once)
+                                    "beta_off" -> ai.antigem.ui.updater.BetaOffNoticeDialog(onDismiss = {
                                         ai.antigem.data.updater.BetaUpdates.offNoticeShown(this@MainActivity)
                                         showBetaOffNotice = false
                                     })
-                                }
-
-                                // The settings file was damaged and rebuilt (once, after the update notices)
-                                if (settingsResetNotice && appUpdateCheckDone && pendingUpdateInfo == null && !showBetaOffNotice) {
-                                    ai.antigem.ui.components.SettingsResetNoticeDialog(onDismiss = {
-                                        chatViewModel.authPreferences.dismissSettingsResetNotice()
+                                    // the settings file was damaged and rebuilt (once)
+                                    "settings_reset" -> ai.antigem.ui.components.SettingsResetNoticeDialog(onDismiss = {
+                                        prefsForNotices.dismissSettingsResetNotice()
                                     })
-                                }
-
-                                // A newer version of the community language on screen (never together with the app's)
-                                if (languageUpdateTurn && pendingUpdateInfo == null && !showBetaOffNotice && !settingsResetNotice) languageUpdateOffer?.let { offer ->
-                                    ai.antigem.ui.updater.LanguageUpdateDialog(
-                                        offer = offer,
-                                        onNotNow = { ai.antigem.i18n.LanguageUpdateCheck.notNow(this@MainActivity) },
-                                        onDone = { ai.antigem.i18n.LanguageUpdateCheck.clear() }
+                                    // a newer version of the community language on screen
+                                    "language" -> languageUpdateOffer?.let { offer ->
+                                        ai.antigem.ui.updater.LanguageUpdateDialog(
+                                            offer = offer,
+                                            onNotNow = { ai.antigem.i18n.LanguageUpdateCheck.notNow(this@MainActivity) },
+                                            onDone = { ai.antigem.i18n.LanguageUpdateCheck.clear() }
+                                        )
+                                    }
+                                    "security" -> ai.antigem.ui.onboarding.SecurityReviewDialog(
+                                        onComplete = {
+                                            answeredNotices = answeredNotices + "security"
+                                            noticeScope.launch { prefsForNotices.setHasCompletedSecurityReview(true) }
+                                        }
                                     )
+                                    // the separate Terminal icon became opt-in: asked again once, "hidden" preselected
+                                    "terminal_icon" -> ai.antigem.ui.onboarding.TerminalLauncherOnboardingDialog(
+                                        initialEnabled = remember { ai.antigem.data.preferences.TerminalLauncherManager.isLauncherEnabled(this@MainActivity) },
+                                        initialStyle = remember { ai.antigem.data.preferences.TerminalLauncherManager.getLauncherStyle(this@MainActivity) },
+                                        onConfirm = { enabled, style ->
+                                            answeredNotices = answeredNotices + "terminal_icon"
+                                            noticeScope.launch {
+                                                prefsForNotices.setTerminalLauncherEnabled(enabled)
+                                                prefsForNotices.setTerminalLauncherStyle(style)
+                                                prefsForNotices.setHasSeenTerminalLauncherOnboarding(true)
+                                                ai.antigem.data.preferences.TerminalLauncherManager.applyLauncherSetting(this@MainActivity, enabled, style)
+                                            }
+                                        },
+                                        onDismiss = {
+                                            answeredNotices = answeredNotices + "terminal_icon"
+                                            noticeScope.launch { prefsForNotices.setHasSeenTerminalLauncherOnboarding(true) }
+                                        }
+                                    )
+                                    else -> Unit
                                 }
-
-                                // Themes with a wallpaper are new: told once, the last of the start-up notices, only when no other
-                                // dialog is open (it waits a moment, then shows the wallpaper themes of the side on screen)
-                                ai.antigem.ui.settings.WallpaperThemesIntro(
-                                    free = appUpdateCheckDone && pendingUpdateInfo == null && !showBetaOffNotice && !settingsResetNotice &&
-                                        languageUpdateOffer == null && !showNetworkInspectorDialog && !showSwitcherToolsInstall &&
-                                        incomingFiles == null
-                                )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1198,6 +1367,9 @@ class MainActivity : ComponentActivity() {
             ai.antigem.data.service.AntiGemService.start(this, fromForeground = true)
             ai.antigem.data.local.LocalServerManager.autoStartOnAppLaunch(this)
         }
+        // the chroot's DNS: a network switch the callback missed while AntiGem was in the background (no root call when unchanged)
+        val chroot = ai.antigem.data.local.chroot.ChrootManager
+        if (chroot.isActiveNow()) chroot.scope.launch { chroot.refreshDns(applicationContext) }
     }
 
     override fun onNewIntent(intent: Intent) {

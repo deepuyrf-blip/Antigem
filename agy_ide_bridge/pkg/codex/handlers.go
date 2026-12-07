@@ -34,8 +34,6 @@ var upgrader = websocket.Upgrader{
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/codex")
 	switch {
-	case strings.HasPrefix(path, "/accounts"):
-		m.handleAccounts(w, r)
 	case path == "/ws":
 		m.serveWS(w, r)
 	case path == "/rpc" && r.Method == http.MethodPost:

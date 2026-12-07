@@ -875,6 +875,7 @@ fun ChatHistoryDrawer(
                                 ai.antigem.domain.model.AgentKind.OPENCODE -> L.drawer.chatHistoryDrawer.opencode
                                 ai.antigem.domain.model.AgentKind.CODEX -> L.common.codex
                                 ai.antigem.domain.model.AgentKind.LOCAL -> L.common.onDevice
+                                ai.antigem.domain.model.AgentKind.DSH -> L.common.deepseekHarness
                             }
                             add(agent to label)
                         }
@@ -1676,6 +1677,8 @@ private fun ChatHistoryItemRow(
     var showRename by remember { mutableStateOf(false) }
     val hasActions = conversationHasActions(conv)
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    // a Teams member's chat (one the user opened): the member's face and name instead of the agent's chat icon
+    val member = if (isSubagent || isJarvis) null else ai.antigem.data.teams.TeamCore.memberOfListedChat(conv.id)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1720,6 +1723,7 @@ private fun ChatHistoryItemRow(
                         ai.antigem.domain.model.AgentKind.OPENCODE -> ai.antigem.ui.components.OpenCodeAccent
                         ai.antigem.domain.model.AgentKind.CODEX -> ai.antigem.ui.components.CodexAccent
                         ai.antigem.domain.model.AgentKind.LOCAL -> ai.antigem.ui.components.LocalAccent
+                        ai.antigem.domain.model.AgentKind.DSH -> ai.antigem.ui.components.DshAccent
                         else -> MaterialTheme.colorScheme.onSurface
                     },
                     modifier = Modifier.size(15.dp)
@@ -1742,7 +1746,10 @@ private fun ChatHistoryItemRow(
                 val isOpenCodeChat = conv.agent == ai.antigem.domain.model.AgentKind.OPENCODE
                 val isCodexChat = conv.agent == ai.antigem.domain.model.AgentKind.CODEX
                 val isLocalChat = conv.agent == ai.antigem.domain.model.AgentKind.LOCAL
-                if (isJarvis) {
+                val isDshChat = conv.agent == ai.antigem.domain.model.AgentKind.DSH
+                if (member != null) {
+                    ai.antigem.ui.teams.MemberFace(member, 19.dp)
+                } else if (isJarvis) {
                     ai.antigem.ui.jarvis.JarvisBotIcon(19.dp, ai.antigem.ui.jarvis.Cyan.copy(alpha = if (isSelected) 1f else 0.85f))
                 } else Icon(
                     // an Antigravity cloud chat (Remote Agents) shows a cloud
@@ -1754,6 +1761,7 @@ private fun ChatHistoryItemRow(
                         isOpenCodeChat -> ai.antigem.ui.components.OpenCodeAccent.copy(alpha = if (isSelected) 1f else 0.85f)
                         isCodexChat -> ai.antigem.ui.components.CodexAccent.copy(alpha = if (isSelected) 1f else 0.85f)
                         isLocalChat -> ai.antigem.ui.components.LocalAccent.copy(alpha = if (isSelected) 1f else 0.85f)
+                        isDshChat -> ai.antigem.ui.components.DshAccent.copy(alpha = if (isSelected) 1f else 0.85f)
                         // an Antigravity chat stays white when selected (the theme accent read as another agent's colour)
                         isSelected -> MaterialTheme.colorScheme.onSurface
                         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -1779,7 +1787,7 @@ private fun ChatHistoryItemRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = displayName,
+                text = if (member != null) "${member.name} · $displayName" else displayName,
                 fontSize = if (isSubagent) 12.8.sp else 13.5.sp,
                 fontWeight = if (isSelected) FontWeight.SemiBold else if (isSubagent) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
@@ -2280,6 +2288,8 @@ fun ChatHeaderActionsMenu(
                 )
             }
         }
+        // Teams: hand this chat to a member
+        ai.antigem.ui.teams.TeamChatMenuItems(conv = conv, onClose = onDismiss)
     }
 }
 

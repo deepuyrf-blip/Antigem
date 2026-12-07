@@ -112,6 +112,7 @@ class AuthPreferences(private val context: Context) {
         val FLOATING_SWITCHER_ITEMS = stringPreferencesKey("floating_switcher_items")
         val FLOATING_SWITCHER_HANDLE_ICON = stringPreferencesKey("floating_switcher_handle_icon")
         val FLOATING_SWITCHER_KEEP_ABOVE_INPUT = androidx.datastore.preferences.core.booleanPreferencesKey("floating_switcher_keep_above_input")
+        val FLOATING_SWITCHER_LOCKED = androidx.datastore.preferences.core.booleanPreferencesKey("floating_switcher_locked")
         val CHAT_HEADER_ITEMS = stringPreferencesKey("chat_header_items")
         val FLOATING_SWITCHER_AUTO_COLLAPSE_SEC = androidx.datastore.preferences.core.intPreferencesKey("floating_switcher_auto_collapse_sec")
         val FLOATING_SWITCHER_POS_X = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_pos_x")
@@ -134,6 +135,7 @@ class AuthPreferences(private val context: Context) {
         val HAS_SEEN_TERMINAL_LAUNCHER_ONBOARDING = androidx.datastore.preferences.core.booleanPreferencesKey("has_seen_terminal_launcher_onboarding")
         val IS_GEMMY_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("is_gemmy_enabled")
         val HAS_SEEN_GEMMY_INTRO = androidx.datastore.preferences.core.booleanPreferencesKey("has_seen_gemmy_intro")
+        val HAS_COMPLETED_SECURITY_REVIEW = androidx.datastore.preferences.core.booleanPreferencesKey("has_completed_security_review")
         val PET_SETTINGS_JSON = stringPreferencesKey("pet_settings_json")
         val TERMINAL_LAUNCHER_STYLE = stringPreferencesKey("terminal_launcher_style") // "ANTITERM" or "TERMUX"
         val IS_TERMINAL_LAUNCHER_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("is_terminal_launcher_enabled")
@@ -386,6 +388,7 @@ class AuthPreferences(private val context: Context) {
         private val MIRRORED_BOOLEANS = listOf(
             AUTO_SHOW_FLOATING_BUBBLE_ON_MINIMIZE, GROUP_AGENT_STEPS, IS_FLOATING_BUBBLE_ENABLED, IS_FLOATING_DIAGNOSTICS_ENABLED,
             IS_FLOATING_NETWORK_INSPECTOR_ENABLED, IS_FLOATING_SWITCHER_ENABLED, IS_NETWORK_INSPECTOR_ENABLED, FLOATING_SWITCHER_KEEP_ABOVE_INPUT,
+            FLOATING_SWITCHER_LOCKED,
             PAGE_OVERVIEW_KEEP_SCROLL, PAGE_OVERVIEW_TWO_FINGER_TAP, SHOW_MESSAGE_STATS, TERMINAL_CHAR_BASED_INPUT,
             TERMINAL_SESSION_PILL_ENABLED,
         )
@@ -1218,6 +1221,17 @@ class AuthPreferences(private val context: Context) {
         context.dataStore.edit { it[FLOATING_SWITCHER_KEEP_ABOVE_INPUT] = keep }
     }
 
+    /** On: the floating pills (the switcher's and the overview's) stay where they are; dragging them moves nothing. */
+    val floatingSwitcherLocked: Flow<Boolean> = context.dataStore.data
+        .map { it[FLOATING_SWITCHER_LOCKED] ?: false }
+
+    fun getFloatingSwitcherLockedSync(): Boolean = syncPrefs.getBoolean("floating_switcher_locked", false)
+
+    suspend fun saveFloatingSwitcherLocked(locked: Boolean) {
+        syncPrefs.edit().putBoolean("floating_switcher_locked", locked).apply()
+        context.dataStore.edit { it[FLOATING_SWITCHER_LOCKED] = locked }
+    }
+
     val floatingSwitcherItems: Flow<List<String>> = context.dataStore.data
         .map {
             // Network (the Network Interceptor's page) is off until ticked in Settings → Appearance
@@ -1234,14 +1248,15 @@ class AuthPreferences(private val context: Context) {
     private fun withNotesSwitcherItem(items: List<String>): List<String> {
         val withNotes = if ("notes" in items || syncPrefs.getBoolean("floating_switcher_items_has_notes", false)) items else items + "notes"
         val withFiles = if ("files" in withNotes || syncPrefs.getBoolean("floating_switcher_items_has_files", false)) withNotes else withNotes + "files"
-        return if ("private" in withFiles || syncPrefs.getBoolean("floating_switcher_items_has_private", false)) withFiles else withFiles + "private"
+        val withPrivate = if ("private" in withFiles || syncPrefs.getBoolean("floating_switcher_items_has_private", false)) withFiles else withFiles + "private"
+        return if ("teams" in withPrivate || syncPrefs.getBoolean("floating_switcher_items_has_teams", false)) withPrivate else withPrivate + "teams"
     }
 
     suspend fun saveFloatingSwitcherItems(items: List<String>) {
         val raw = items.joinToString(",")
         syncPrefs.edit().putString("floating_switcher_items", raw)
             .putBoolean("floating_switcher_items_has_notes", true).putBoolean("floating_switcher_items_has_files", true)
-            .putBoolean("floating_switcher_items_has_private", true).apply()
+            .putBoolean("floating_switcher_items_has_private", true).putBoolean("floating_switcher_items_has_teams", true).apply()
         context.dataStore.edit { it[FLOATING_SWITCHER_ITEMS] = raw }
     }
 
@@ -1550,6 +1565,15 @@ class AuthPreferences(private val context: Context) {
 
     suspend fun setHasSeenGemmyIntro(seen: Boolean) {
         context.dataStore.edit { it[HAS_SEEN_GEMMY_INTRO] = seen }
+    }
+
+    /** The one-time AI security review (passed all 7 questions or explicitly accepted risk). */
+    val hasCompletedSecurityReview: Flow<Boolean> = context.dataStore.data.map {
+        it[HAS_COMPLETED_SECURITY_REVIEW] ?: false
+    }
+
+    suspend fun setHasCompletedSecurityReview(completed: Boolean) {
+        context.dataStore.edit { it[HAS_COMPLETED_SECURITY_REVIEW] = completed }
     }
 
     /** Settings → Pets as JSON (ui.components.pet.PetSettings); "" = all defaults. */
