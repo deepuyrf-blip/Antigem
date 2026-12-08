@@ -225,6 +225,12 @@ class AuthPreferences(private val context: Context) {
          * chroot bridge still running never blocks the Termux one after a switch (and both could run at once).
          */
         const val CHROOT_PORT_OFFSET = 100
+        /** Cloud bridge this build ships pointed at (the AntiGem Space on Hugging Face). */
+        const val DEFAULT_CLOUD_BRIDGE_URL = "https://factblink514-gov.hf.space"
+        const val DEFAULT_CLOUD_HUB_URL = "https://factblink514-gov.hf.space"
+        /** Token the cloud bridge is started with. */
+        const val DEFAULT_CLOUD_TOKEN = "AntigemSpac1"
+
         val DEFAULT_CHROOT_HUB_URL = "http://127.0.0.1:${ai.antigem.BuildConfig.HUB_PORT + CHROOT_PORT_OFFSET}"
         val DEFAULT_CHROOT_BRIDGE_HTTP_URL = "http://127.0.0.1:${ai.antigem.BuildConfig.BRIDGE_PORT + CHROOT_PORT_OFFSET}"
 
@@ -240,10 +246,10 @@ class AuthPreferences(private val context: Context) {
         fun migrateBridgeUrl(url: String): String = if (url.trimEnd('/') == LEGACY_BRIDGE_HTTP_URL) DEFAULT_BRIDGE_HTTP_URL else url
 
         @Volatile
-        private var storedHubUrl: String = DEFAULT_HUB_URL
+        private var storedHubUrl: String = DEFAULT_CLOUD_HUB_URL
 
         @Volatile
-        private var storedBridgeHttpUrl: String = DEFAULT_BRIDGE_HTTP_URL
+        private var storedBridgeHttpUrl: String = DEFAULT_CLOUD_BRIDGE_URL
 
         var currentHubUrl: String
             get() = pcOverride?.hubUrl ?: storedHubUrl
@@ -449,7 +455,7 @@ class AuthPreferences(private val context: Context) {
 
         var token = syncPrefs.getString("security_token", null)
         if (token.isNullOrBlank() || token.length != TOKEN_LENGTH) {
-            token = generateRandomToken()
+            token = if (DEFAULT_CLOUD_TOKEN.length == TOKEN_LENGTH) DEFAULT_CLOUD_TOKEN else generateRandomToken()
             syncPrefs.edit().putString("security_token", token).apply()
         }
         currentSecurityToken = token
@@ -1466,7 +1472,7 @@ class AuthPreferences(private val context: Context) {
     fun getSecurityTokenSync(): String {
         var token = syncPrefs.getString("security_token", null)
         if (token.isNullOrBlank() || token.length != TOKEN_LENGTH) {
-            token = generateRandomToken()
+            token = if (DEFAULT_CLOUD_TOKEN.length == TOKEN_LENGTH) DEFAULT_CLOUD_TOKEN else generateRandomToken()
             syncPrefs.edit().putString("security_token", token).apply()
         }
         currentSecurityToken = token
