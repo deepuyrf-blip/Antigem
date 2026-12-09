@@ -960,10 +960,11 @@ internal fun ServersSubScreen(
                                             // One click: the SSH works, so save it and bring the server up on it.
                                             coroutineScope.launch {
                                                 runCatching {
-                                                    AuthPreferences(context).saveSshSettings(
+                                                    val prefs = AuthPreferences(context)
+                                                    prefs.saveSshSettings(
                                                         host, sshPort.toIntOrNull() ?: 22, sshUser.trim(), sshPass
                                                     )
-                                                    AuthPreferences.saveRemoteModeSync(true)
+                                                    prefs.saveRemoteModeSync(true)
                                                     RemoteServerManager.start(context, force = false)
                                                 }.onFailure { sshTestStatus = "✗ ${it.message}" }
                                             }
