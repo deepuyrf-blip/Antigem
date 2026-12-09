@@ -575,6 +575,8 @@ func main() {
 	mux.Handle("/api/agy/web/", agyWeb)
 	mux.HandleFunc("/api/agy/step", h.AgyStepHandler)
 	mux.HandleFunc("/api/debug/report", h.DebugReportHandler)
+	mux.HandleFunc("/api/codex/accounts", h.CodexAccountsHandler)
+	mux.HandleFunc("/api/codex/accounts/", h.CodexAccountsHandler)
 	mux.HandleFunc("/api/agy/accounts", h.AgyAccountsHandler)
 	mux.HandleFunc("/api/agy/accounts/", h.AgyAccountsHandler)
 	mux.HandleFunc("/api/models", h.ModelsHandler)

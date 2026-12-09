@@ -1,9 +1,9 @@
 {
-  "version_code": 162,
-  "version_name": "2.1.4",
+  "version_code": 163,
+  "version_name": "2.1.5",
   "min_supported_version_code": 2,
   "changelog": [
-    "One-click SSH: a successful test now saves the server and starts the bridge. The 'unofficial build' nag is gone.",
+    "Codex: saved accounts \u2014 sign in once per account and switch between them from Settings > Codex > Account.",
     "Ships pointed at the AntiGem Space bridge by default: no address or token to type on first run. Change it in Settings > Where agents run if you use your own server.",
     "Synced to upstream v2.0.7: Teams, DeepSeek Harness, chat notifications, and the fixes that came with them. The floating live panel is removed.",
     "Codex: the saved-accounts card is now shown on Settings > Codex > Account, so several ChatGPT logins can be kept and switched with one tap, with automatic switching when the quota runs out.",

@@ -262,6 +262,9 @@ fun CodexSettingsScreen(
             }
         }
 
+        // ---- saved accounts (multi-account switching)
+        if (page == CodexSettingsPage.ACCOUNT) CodexAccountsCard()
+
         // ---- account
         if (page == CodexSettingsPage.ACCOUNT) ClaudeCard {
             Row(verticalAlignment = Alignment.CenterVertically) {

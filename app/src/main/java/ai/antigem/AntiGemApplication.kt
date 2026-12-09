@@ -143,7 +143,11 @@ class AntiGemApplication : Application(), coil.ImageLoaderFactory, androidx.work
         ai.antigem.data.agent.agy.AgyCloud.init(this)
         // Forks build with their own key, so only official release APKs report real usage.
         if (!BuildConfig.DEBUG && !isOfficialRelease()) {
-            // Fork build: no telemetry, and no nag about it either.
+            Toast.makeText(
+                this,
+                L.app.antiGemApplication.unofficialBuildAnalyticsDisabled,
+                Toast.LENGTH_LONG
+            ).show()
             return
         }
         TelemetryDeck.start(
