@@ -956,7 +956,19 @@ internal fun ServersSubScreen(
                                     AuthPreferences.currentSshKeyPassphrase = prevPass
                                     isTestingSsh = false
                                     sshTestStatus = res.fold(
-                                        { L.settings.serversSettings.sshWorksReplace(it.replace('\n', ' ')) },
+                                        { out ->
+                                            // One click: the SSH works, so save it and bring the server up on it.
+                                            coroutineScope.launch {
+                                                runCatching {
+                                                    AuthPreferences(context).saveSshSettings(
+                                                        host, sshPort.toIntOrNull() ?: 22, sshUser.trim(), sshPass
+                                                    )
+                                                    AuthPreferences.saveRemoteModeSync(true)
+                                                    RemoteServerManager.start(context, force = false)
+                                                }.onFailure { sshTestStatus = "✗ ${it.message}" }
+                                            }
+                                            L.settings.serversSettings.sshWorksReplace(out.replace('\n', ' '))
+                                        },
                                         { "✗ ${it.message}" }
                                     )
                                 }
@@ -964,7 +976,7 @@ internal fun ServersSubScreen(
                             modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp), enabled = !isTestingSsh
                         ) {
                             if (isTestingSsh) { CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)) }
-                            Text(L.settings.serversSettings.testSsh, fontSize = 12.sp)
+                            Text(L.settings.serversSettings.testSsh + " + Start", fontSize = 12.sp)
                         }
                         OutlinedButton(
                             onClick = {
