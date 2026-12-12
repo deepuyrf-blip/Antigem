@@ -1,8 +1,9 @@
 {
-  "version_code": 164,
-  "version_name": "2.1.6",
+  "version_code": 165,
+  "version_name": "2.1.7",
   "min_supported_version_code": 2,
   "changelog": [
+    "Codex now has a ChatGPT Web preset in Custom providers: pick it and your ChatGPT subscription answers the chat, so Codex's own quota stays free.",
     "Chats open much faster and use far less data: a chat now loads its last 25 turns instead of 100 full ones, and Claude chats no longer pull the whole history on every open. If you keep long chats, this is the difference between seconds and a fraction of a second.",
     "Codex: saved accounts \u2014 sign in once per account and switch between them from Settings > Codex > Account.",
     "Ships pointed at the AntiGem Space bridge by default: no address or token to type on first run. Change it in Settings > Where agents run if you use your own server.",

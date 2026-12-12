@@ -108,6 +108,7 @@ private val PRESETS get() = listOf(
     Preset("OpenRouter", L.codex.providers.presetOpenrouter, CodexProvider(name = "OpenRouter", base_url = "https://openrouter.ai/api/v1")),
     Preset("Ollama", L.codex.providers.presetOllama, CodexProvider(name = "Ollama", base_url = "http://127.0.0.1:11434/v1")),
     Preset("LM Studio", L.codex.providers.presetLmStudio, CodexProvider(name = "LM Studio", base_url = "http://127.0.0.1:1234/v1")),
+    Preset("ChatGPT Web", "ChatGPT Web through the AntiGem bridge", CodexProvider(name = "ChatGPT Web", base_url = "http://140.245.3.116:1240/v1")),
     Preset(L.codex.providers.custom, L.codex.providers.presetCustom, CodexProvider())
 )
 
