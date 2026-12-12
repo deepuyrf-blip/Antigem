@@ -1,5 +1,6 @@
 package ai.antigem.data.agent.opencode
 
+import ai.antigem.ui.chat.ChatPerf
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.AgyBridgeService
 import kotlinx.coroutines.Dispatchers
@@ -137,11 +138,22 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
             method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonType)
             else -> null
         }
+        val perfStart = if (ChatPerf.on) System.nanoTime() else 0L
         val text = execute(Request.Builder().url(url("/x$path")).method(method, rb).build())
-        if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
+        if (!ChatPerf.on) return@runCatching if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
+        val perfFetched = System.nanoTime()
+        val parsed = if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
+        ChatPerf.net("opencode $method ${path.substringBefore('?')}", text.length.toLong(), (perfFetched - perfStart) / 1_000_000, (System.nanoTime() - perfFetched) / 1_000_000)
+        parsed
     }
 
     suspend fun get(path: String) = api("GET", path)
+
+    /** [get], with the size of the answer in chars (a chat's messages are read in pages up to a size). */
+    suspend fun getSized(path: String): Result<Pair<JsonElement, Int>> = runCatching {
+        val text = execute(Request.Builder().url(url("/x$path")).get().build())
+        (if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)) to text.length
+    }
     suspend fun post(path: String, body: JsonElement? = null) = api("POST", path, body)
 
     /**
@@ -205,9 +217,22 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         if (!r.success) error(r.error ?: "OpenCode did not restart")
     }
 
-    /** Starts installing ("install") or updating ("update") OpenCode on the server. */
-    suspend fun startCliJob(action: String): Result<OpenCodeCliJob> = runCatching {
-        val r = OpenCodeJson.decodeFromString<CliJobResponse>(execute(Request.Builder().url(url("/cli/$action")).post("{}".toRequestBody(jsonType)).build()))
+    /** Inspects what uninstalling OpenCode will remove (binary size/paths and optional dot/XDG data). */
+    suspend fun uninstallInfo(): Result<ai.antigem.ui.agents.AgentUninstallInfo> = runCatching {
+        val text = execute(Request.Builder().url(url("/cli/uninstall-info")).get().build())
+        val info = OpenCodeJson.decodeFromString<ai.antigem.ui.agents.AgentUninstallInfo>(text)
+        if (info.success && !info.installed && info.reason.isBlank() && info.method.isBlank()) {
+            error("The bridge is older than the app (no OpenCode uninstall). Update the bridge.")
+        }
+        info
+    }
+
+    /** Starts installing ("install"), updating ("update"), or uninstalling ("uninstall") OpenCode on the server. */
+    suspend fun startCliJob(action: String, deleteData: Boolean = false): Result<OpenCodeCliJob> = runCatching {
+        val body = if (action == "uninstall") {
+            kotlinx.serialization.json.buildJsonObject { put("delete_data", kotlinx.serialization.json.JsonPrimitive(deleteData)) }.toString()
+        } else "{}"
+        val r = OpenCodeJson.decodeFromString<CliJobResponse>(execute(Request.Builder().url(url("/cli/$action")).post(body.toRequestBody(jsonType)).build()))
         if (!r.success) error(r.error ?: "Could not start the $action")
         r.job ?: OpenCodeCliJob(kind = action, running = true)
     }

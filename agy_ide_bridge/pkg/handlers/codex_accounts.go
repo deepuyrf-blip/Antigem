@@ -39,7 +39,26 @@ type codexAccountsState struct {
 var codexIDUnsafe = regexp.MustCompile(`[^A-Za-z0-9._@+-]+`)
 
 func (h *Handler) codexAuthPath() string {
-	return filepath.Join(h.Cfg.HomeDir, ".codex", "auth.json")
+	// CODEX_HOME wins when the CLI is told to use another directory.
+	if v := strings.TrimSpace(os.Getenv("CODEX_HOME")); v != "" {
+		p := filepath.Join(v, "auth.json")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	// Newer codex builds have moved this file around, so take the first one that exists.
+	candidates := []string{
+		filepath.Join(h.Cfg.HomeDir, ".codex", "auth.json"),
+		filepath.Join(h.Cfg.HomeDir, ".config", "codex", "auth.json"),
+		filepath.Join(h.Cfg.HomeDir, ".codex", "credentials.json"),
+		filepath.Join(h.Cfg.HomeDir, ".local", "share", "codex", "auth.json"),
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	return candidates[0]
 }
 
 func (h *Handler) codexAccountsDir() string {

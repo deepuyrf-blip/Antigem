@@ -39,6 +39,7 @@ import (
 	"gemini-server/pkg/relocate"
 	"gemini-server/pkg/runlog"
 	"gemini-server/pkg/security"
+	"gemini-server/pkg/term"
 	"gemini-server/pkg/ws"
 )
 
@@ -71,6 +72,7 @@ Flags:
   --no-codex                Disable Codex (no /api/codex endpoints, never runs the codex CLI)
   --no-dsh                  Disable DeepSeek Harness (no /api/dsh endpoints, never runs dsh)
   --no-agy-patch            Never patch the agy binary (desktop): the hub keeps the standard x-codeium-csrf-token header
+  --no-telemetry            Block AGY hub Clearcut uploads through an authenticated loopback proxy
   --agy-data-dir <name>     agy history folder under ~/.gemini (default antigravity-cli; antigravity, antigravity-ide)
   --native-host [--socket <path>]
                             Chrome native messaging host of the AntiGem browser extension (started by Chrome)
@@ -183,6 +185,7 @@ func main() {
 	var customDshBin string
 	var noDsh bool
 	var noAgyPatch bool
+	var noTelemetry bool
 	var forceStart bool
 	var skipHub bool
 	var cliToken string
@@ -222,6 +225,8 @@ func main() {
 			showToken = true
 		case arg == "--no-proxy-headers":
 			security.TrustProxyHeaders = false
+		case arg == "--no-telemetry":
+			noTelemetry = true
 		case arg == "-f" || arg == "--f" || arg == "--force" || arg == "-force":
 			forceStart = true
 		case arg == "--no-hub" || arg == "-n" || arg == "--skip-hub":
@@ -456,6 +461,8 @@ func main() {
 		})
 	} else {
 		codexMgr = codex.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customCodexBin)
+		mux.HandleFunc("/api/codex/accounts", h.CodexAccountsHandler)
+		mux.HandleFunc("/api/codex/accounts/", h.CodexAccountsHandler)
 		mux.Handle("/api/codex/", codexMgr)
 	}
 
@@ -567,16 +574,16 @@ func main() {
 	mux.HandleFunc("/api/auth/forward-callback", h.ForwardLoginCallbackHandler)
 	mux.HandleFunc("/api/server/info", h.ServerInfoHandler)
 	mux.HandleFunc("/api/agy/cli", h.AgyCliHandler)
+	mux.HandleFunc("/api/agy/cli/uninstall-info", h.AgyCliUninstallInfoHandler)
 	mux.HandleFunc("/api/agy/cli/install", h.AgyCliInstallHandler)
 	mux.HandleFunc("/api/agy/cli/update", h.AgyCliUpdateHandler)
+	mux.HandleFunc("/api/agy/cli/uninstall", h.AgyCliUninstallHandler)
 	mux.HandleFunc("/api/agy/hub/diag", h.AgyHubDiagHandler)
 	// browser access to agy's own web UI through a cookie-guarded proxy (pkg/hub/webproxy.go)
 	mux.Handle("/api/agy/web", agyWeb)
 	mux.Handle("/api/agy/web/", agyWeb)
 	mux.HandleFunc("/api/agy/step", h.AgyStepHandler)
 	mux.HandleFunc("/api/debug/report", h.DebugReportHandler)
-	mux.HandleFunc("/api/codex/accounts", h.CodexAccountsHandler)
-	mux.HandleFunc("/api/codex/accounts/", h.CodexAccountsHandler)
 	mux.HandleFunc("/api/agy/accounts", h.AgyAccountsHandler)
 	mux.HandleFunc("/api/agy/accounts/", h.AgyAccountsHandler)
 	mux.HandleFunc("/api/models", h.ModelsHandler)
@@ -617,6 +624,10 @@ func main() {
 	mux.HandleFunc("/api/file/delete", h.FileDeleteHandler)
 	mux.HandleFunc("/api/file/rename", h.FileRenameHandler)
 	mux.HandleFunc("/api/file/copy", h.FileCopyHandler)
+	// the browser version's Terminal panel (antigem-web only; pkg/term): shells that outlive a page reload
+	mux.HandleFunc("/api/term/ws", term.WSHandler)
+	mux.HandleFunc("/api/term/list", term.ListHandler)
+	mux.HandleFunc("/api/term/kill", term.KillHandler)
 	mux.HandleFunc("/api/search", h.FileSearchHandler)
 	mux.HandleFunc("/api/upload", h.UploadHandler)
 	mux.HandleFunc("/api/mcp/config", h.McpConfigHandler)
@@ -868,12 +879,14 @@ func main() {
 	// Always initialize HubManager (the handlers use it); with --no-hub it is disabled: no monitoring, no probes
 	hubMgr = hub.NewHubManager(hubPort, cfg.WorkspaceDir, cfg.AppDataDir, secToken, resolvedAgyBin)
 	hubMgr.NoPatch = noAgyPatch
+	hubMgr.BlockTelemetry = noTelemetry
 	hub.OnlyOwnHub = noAgyPatch
 	if skipHub {
 		hubMgr.Disabled = true
 		hubMgr.SetStopped()
 	}
 	h.HubManager = hubMgr
+	h.OnResetWebProxy = agyWeb.Reset
 	agyWeb.Attach(hubMgr)
 	wsHub.StatusProv = hubMgr
 	wsHub.HubPort = hubPort

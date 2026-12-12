@@ -177,6 +177,7 @@ fun CodexSettingsScreen(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (page == CodexSettingsPage.ACCOUNT) CodexAccountsCard()
         // ---- CLI (install, update, restart)
         if (page == CodexSettingsPage.ACCOUNT) ClaudeCard(Modifier.searchableSetting(
             SettingsSection.CODEX_PAGE, L.codex.settings.codexCli, hint = L.codex.settings.restartingEndsRepliesThatAreRunning,
@@ -237,7 +238,7 @@ fun CodexSettingsScreen(
             job?.let { j ->
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    (if (j.kind == "update") L.common.update else L.common.install) + ": " + when {
+                    (when (j.kind) { "update" -> L.common.update; "uninstall" -> L.common.uninstall; else -> L.common.install }) + ": " + when {
                         j.running -> "running…"
                         j.exit_code == 0 -> "done"
                         else -> "failed"
@@ -261,9 +262,6 @@ fun CodexSettingsScreen(
                 Text(it, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.error, maxLines = 5, overflow = TextOverflow.Ellipsis)
             }
         }
-
-        // ---- saved accounts (multi-account switching)
-        if (page == CodexSettingsPage.ACCOUNT) CodexAccountsCard()
 
         // ---- account
         if (page == CodexSettingsPage.ACCOUNT) ClaudeCard {
@@ -344,6 +342,21 @@ fun CodexSettingsScreen(
                     }
                 }
             }
+        }
+        if (page == CodexSettingsPage.ACCOUNT && status?.installed == true) {
+            ai.antigem.ui.agents.AgentUninstallCard(
+                agentName = L.common.codex,
+                jobRunning = jobRunning,
+                uninstalling = jobRunning && job?.kind == "uninstall",
+                loadInfo = { backend.uninstallInfo() },
+                onConfirmUninstall = { deleteData -> backend.startCliJob("uninstall", deleteData) },
+                modifier = Modifier.searchableSetting(
+                    SettingsSection.CODEX_PAGE,
+                    L.codex.settings.uninstallCodex,
+                    keywords = "uninstall remove delete free storage",
+                    page = "ACCOUNT"
+                )
+            )
         }
 
         // ---- usage
