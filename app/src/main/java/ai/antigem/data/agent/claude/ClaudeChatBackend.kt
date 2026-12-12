@@ -888,7 +888,7 @@ class ClaudeChatBackend(
      * without the part written since that process started — for a chat started in it, empty.
      */
     suspend fun loadMessages(conversationId: String): List<ChatMessage> {
-        val h = client.history(conversationId, full = true).getOrNull() ?: return emptyList()
+        val h = client.history(conversationId, full = false).getOrNull() ?: return emptyList()
         val t = ClaudeTranscript().apply { reset(conversationId) }
         h.entries.forEach { t.applyHistory(it) }
         t.finishHistory()
