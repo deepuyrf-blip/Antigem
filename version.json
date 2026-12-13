@@ -1,8 +1,9 @@
 {
-  "version_code": 166,
-  "version_name": "2.1.8",
+  "version_code": 167,
+  "version_name": "2.1.9",
   "min_supported_version_code": 2,
   "changelog": [
+    "Codex now shows Saved accounts under the account card on Settings > Codex > Account, so several ChatGPT logins can be kept and switched with one tap.",
     "Built-in browser can upload files now: the system file picker, several files at once, accept-type filtering and camera capture. Toggle it under File uploads in the browser menu.",
     "Agent logos show in New Chat, Settings, onboarding and the Sessions drawer (with icon filters), and Jarvis is in the New Chat agent picker.",
     "Antigravity can stop its telemetry uploads on metered connections (Settings > Antigravity).",

@@ -177,7 +177,6 @@ fun CodexSettingsScreen(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (page == CodexSettingsPage.ACCOUNT) CodexAccountsCard()
         // ---- CLI (install, update, restart)
         if (page == CodexSettingsPage.ACCOUNT) ClaudeCard(Modifier.searchableSetting(
             SettingsSection.CODEX_PAGE, L.codex.settings.codexCli, hint = L.codex.settings.restartingEndsRepliesThatAreRunning,
@@ -343,6 +342,8 @@ fun CodexSettingsScreen(
                 }
             }
         }
+        // ---- Saved Codex logins (save, switch, delete)
+        if (page == CodexSettingsPage.ACCOUNT) CodexAccountsCard()
         if (page == CodexSettingsPage.ACCOUNT && status?.installed == true) {
             ai.antigem.ui.agents.AgentUninstallCard(
                 agentName = L.common.codex,
