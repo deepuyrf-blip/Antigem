@@ -69,7 +69,8 @@ jobs:
       - name: Publish or check the Network Interceptor engine
         env:
           GH_TOKEN: ${{ github.token }}
-          NETCAP_REPO: ${{ github.repository }}
+          # the engine release is published in the upstream repo, so reuse it instead of rebuilding here
+          NETCAP_REPO: antigem/antigem
         run: bash scripts/netcap_release/netcap_release.sh ci
 
       - name: Restore Keystore from Secret
