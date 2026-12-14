@@ -7,6 +7,8 @@ pluginManagement {
                 includeGroupByRegex("com\\.google.*")
             }
         }
+        // Google's Maven Central mirror first: repo.maven.apache.org rate-limits CI runners (HTTP 429)
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()
     }
@@ -21,6 +23,8 @@ dependencyResolutionManagement {
                 includeGroupByRegex("com\\.google.*")
             }
         }
+        // Google's Maven Central mirror first: repo.maven.apache.org rate-limits CI runners (HTTP 429)
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         maven("https://jitpack.io")
     }

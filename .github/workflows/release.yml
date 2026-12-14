@@ -86,7 +86,16 @@ jobs:
       - name: Build Release APKs
         run: |
           chmod +x gradlew scripts/build_all_apks.sh
-          ./scripts/build_all_apks.sh --release
+          # a dependency download can still hit a transient mirror error, so try three times
+          for attempt in 1 2 3; do
+            if ./scripts/build_all_apks.sh --release; then
+              exit 0
+            fi
+            echo "attempt $attempt failed, retrying in 30s"
+            sleep 30
+          done
+          echo "build failed after three attempts"
+          exit 1
 
       # R8 mapping of the arm64 APK, to decode its crash stack traces (retrace). The x86_64 build below
       # writes the same path, so copy it now.
