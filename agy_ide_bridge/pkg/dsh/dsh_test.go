@@ -847,6 +847,44 @@ func TestCustomProviderOptions(t *testing.T) {
 	}
 }
 
+func TestResponseTimeoutRoutes(t *testing.T) {
+	pDefault := sailProvider()
+	pOverride := sailProvider()
+	pOverride.ID = "sail2"
+	pOverride.IdleTimeoutSec, pOverride.TimeoutSec = 120, 400
+	// short default (90s): sets streamIdleTimeoutMs only, leaves timeoutMs untouched
+	cfg := Config{
+		Provider:           "openrouter",
+		Keys:               map[string]string{"OPENROUTER_API_KEY": "k"},
+		ResponseTimeoutSec: 90,
+		CustomProviders:    []CustomProvider{pDefault, pOverride},
+	}
+	routes := piAiRoutes(cfg)
+	or := routes["openrouter"].(map[string]interface{})
+	if or["streamIdleTimeoutMs"] != 90000 || or["timeoutMs"] != nil {
+		t.Fatalf("openrouter 90s: %v", or)
+	}
+	sd := routes["sail"].(map[string]interface{})
+	if sd["streamIdleTimeoutMs"] != 90000 || sd["timeoutMs"] != nil {
+		t.Fatalf("custom fallback 90s: %v", sd)
+	}
+	so := routes["sail2"].(map[string]interface{})
+	if so["streamIdleTimeoutMs"] != 120000 || so["timeoutMs"] != 400000 {
+		t.Fatalf("custom override 90s: %v", so)
+	}
+	// long default (600s > 5 min): raises both streamIdleTimeoutMs and timeoutMs where unset
+	cfg.ResponseTimeoutSec = 600
+	routes = piAiRoutes(cfg)
+	or = routes["openrouter"].(map[string]interface{})
+	if or["streamIdleTimeoutMs"] != 600000 || or["timeoutMs"] != 600000 {
+		t.Fatalf("openrouter 600s: %v", or)
+	}
+	so = routes["sail2"].(map[string]interface{})
+	if so["streamIdleTimeoutMs"] != 120000 || so["timeoutMs"] != 400000 {
+		t.Fatalf("custom override 600s: %v", so)
+	}
+}
+
 func TestStartEnv(t *testing.T) {
 	local := CustomProvider{ID: "ollama", BaseURL: "http://127.0.0.1:11434/v1", Models: []CustomModel{{ID: "qwen3"}}}
 	cfg := Config{Provider: "ollama", Keys: map[string]string{customKeyEnv("sail"): "s"}, CustomProviders: []CustomProvider{sailProvider(), local}}

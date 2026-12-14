@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -709,6 +710,43 @@ class ClaudeChatBackend(
         switchProvider(sw.modelId)
     }
 
+    /** Headless model switch (Teams): applies [modelId] directly, restarting on another provider without a UI confirmation dialog. */
+    fun selectModelDirect(modelId: String) {
+        val target = modelId.ifBlank { "default" }
+        val previous = _selectedModelId.value
+        if (providerOf(target) != providerOf(previous)) {
+            switchProvider(target)
+            return
+        }
+        val sameProvider = providerOf(target)
+        if (sameProvider.isNotEmpty()) {
+            val p = _providers.value.find { it.id == sameProvider }
+            if (p != null && p.limitsOf(rawModel(target)) != p.limitsOf(rawModel(previous))) {
+                switchProvider(target)
+                return
+            }
+        }
+        controlsTouched = true
+        setSelectedModel(target)
+        val levels = _modelInfos.value.find { it.value == target }?.supportedEffortLevels.orEmpty()
+        if (_effort.value != null && levels.isNotEmpty() && _effort.value !in levels) setEffort(null)
+        applyControl(
+            live = ClaudeControlRequestBody(subtype = "set_model", model = rawModel(target)),
+            spawn = BridgeConfigFrame(model = target),
+            what = L.agent.claudeChatBackend.model,
+            revert = { setSelectedModel(previous) },
+            configureLive = true
+        )
+    }
+
+    /** Updates the Teams persona/tools frame for this chat (and sends it immediately if the socket is already open). */
+    fun updateTeamSetup(setup: CrewSpawnFrame) {
+        teamSetup = setup
+        backendScope.launch(worker) {
+            if (socket != null) send(ClaudeJson.encodeToString(BridgeConfigFrame(crew = setup)))
+        }
+    }
+
     fun cancelProviderSwitch() {
         _pendingProviderSwitch.value = null
     }
@@ -745,7 +783,12 @@ class ClaudeChatBackend(
     private fun restartOn(modelId: String) {
         backendScope.launch(worker) {
             if (socket == null && !processLive) return@launch // not connected: the next connect sends the new model
-            send(ClaudeJson.encodeToString(BridgeConfigFrame(type = "bridge_restart", model = modelId, effort = _effort.value ?: "default")))
+            send(ClaudeJson.encodeToString(BridgeConfigFrame(
+                type = "bridge_restart",
+                model = modelId,
+                effort = _effort.value ?: "default",
+                thinking = if (_thinkingEnabled.value) "on" else "off"
+            )))
         }
     }
 
@@ -763,11 +806,12 @@ class ClaudeChatBackend(
         applyControl(
             live = ClaudeControlRequestBody(
                 subtype = "apply_flag_settings",
-                settings = buildJsonObject { put("effortLevel", level?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull) }
+                settings = buildJsonObject { put("effortLevel", level?.let { JsonPrimitive(it) } ?: JsonNull) }
             ),
             spawn = BridgeConfigFrame(effort = level ?: "default"),
             what = L.agent.claudeChatBackend.effort,
-            revert = { _effort.value = previous }
+            revert = { _effort.value = previous },
+            configureLive = true
         )
     }
 
@@ -775,19 +819,17 @@ class ClaudeChatBackend(
         val previous = _thinkingEnabled.value
         controlsTouched = true
         _thinkingEnabled.value = enabled
-        // a custom provider gets a thinking budget only when its page sets one (many providers reject the parameter)
+        // a custom provider gets a thinking budget only when its page sets one (many providers reject the parameter);
+        // explicit JSON null clears a prior `0` override on a live process so default/adaptive thinking resumes
         val budget = providerOf(_selectedModelId.value).let { id ->
             if (id.isEmpty()) 31999 else _providers.value.find { it.id == id }?.limitsOf(rawModel(_selectedModelId.value))?.thinkingBudget ?: 0
         }
         applyControl(
-            live = if (enabled && budget == 0) null else ClaudeControlRequestBody(
-                subtype = "set_max_thinking_tokens",
-                max_thinking_tokens = if (enabled) budget else 0,
-                thinking_display = if (enabled) "summarized" else null
-            ),
+            live = thinkingControlBody(enabled, budget),
             spawn = BridgeConfigFrame(thinking = if (enabled) "on" else "off"),
             what = L.agent.claudeChatBackend.thinking,
-            revert = { _thinkingEnabled.value = previous }
+            revert = { _thinkingEnabled.value = previous },
+            configureLive = true
         )
     }
 
@@ -818,7 +860,7 @@ class ClaudeChatBackend(
     ) {
         backendScope.launch(worker) {
             if (socket == null) return@launch
-            if (!processLive || configureLive) send(ClaudeJson.encodeToString(spawn))
+            if (!processLive) send(ClaudeJson.encodeToString(spawn))
             if (!processLive || live == null) return@launch
             val reply = request(live, timeoutMs = 15_000)
             when {
@@ -827,7 +869,10 @@ class ClaudeChatBackend(
                     revert()
                     _controlMessages.tryEmit(L.agent.claudeChatBackend.claudeCodeRefusedTheWhatChange(what, reply.error ?: L.agent.claudeChatBackend.unknownError))
                 }
-                else -> syncApplied()
+                else -> {
+                    if (configureLive) send(ClaudeJson.encodeToString(spawn))
+                    syncApplied()
+                }
             }
         }
     }
@@ -1256,9 +1301,13 @@ class ClaudeChatBackend(
             "mcp" -> if (arg.isBlank()) ClaudeAppCommand.Mcp else null
             "config" -> if (arg.isBlank()) ClaudeAppCommand.Settings else null
             "clear", "new" -> ClaudeAppCommand.NewChat
-            "model" -> if (arg.isBlank()) ClaudeAppCommand.ModelPicker else {
-                selectModel(arg)
-                ClaudeAppCommand.Done(L.agent.claudeChatBackend.modelSetToArg(arg))
+            "model" -> when {
+                arg.isBlank() -> ClaudeAppCommand.ModelPicker
+                _isTurnActive.value -> ClaudeAppCommand.Done("Wait for the reply to finish or stop it to switch models")
+                else -> {
+                    selectModel(arg)
+                    ClaudeAppCommand.Done(L.agent.claudeChatBackend.modelSetToArg(arg))
+                }
             }
             "effort" -> when {
                 arg.isBlank() -> ClaudeAppCommand.ModelPicker
@@ -1910,6 +1959,17 @@ class ClaudeChatBackend(
             "plan" to L.agent.claudeChatBackend.plan,
             "auto" to L.agent.claudeChatBackend.auto,
             "dontAsk" to L.agent.claudeChatBackend.dontAsk
+        )
+
+        /** Control body for `set_max_thinking_tokens`: 0 disables, >0 sets a budget, explicit JsonNull restores default/adaptive thinking. */
+        internal fun thinkingControlBody(enabled: Boolean, budget: Int): ClaudeControlRequestBody = ClaudeControlRequestBody(
+            subtype = "set_max_thinking_tokens",
+            max_thinking_tokens = when {
+                !enabled -> JsonPrimitive(0)
+                budget > 0 -> JsonPrimitive(budget)
+                else -> JsonNull
+            },
+            thinking_display = if (enabled && budget > 0) "summarized" else null
         )
     }
 }

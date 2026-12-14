@@ -3,6 +3,8 @@ package ai.antigem.data.agent.opencode
 import ai.antigem.ui.chat.ChatPerf
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.AgyBridgeService
+import ai.antigem.data.remote.McpDeviceId
+import ai.antigem.i18n.L
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -44,6 +46,7 @@ data class OpenCodeCustomModel(
     val context_length: Long? = null,
     val max_output_tokens: Long? = null,
     val reasoning: Boolean = false,
+    val efforts: List<String> = emptyList(),
     val no_tools: Boolean = false,
     val images: Boolean = false,
     /** Fetched models only: where the bridge found what the model can do ("endpoint", "ollama", "models.dev"); never saved. */
@@ -62,6 +65,8 @@ data class OpenCodeCustomProvider(
     val has_api_key: Boolean = false,
     val api_key_hint: String? = null,
     val headers: Map<String, String>? = null,
+    /** Response header / stream chunk timeout in seconds; 0 = default. */
+    val timeout_sec: Int = 0,
     val models: List<OpenCodeCustomModel> = emptyList()
 )
 
@@ -367,6 +372,19 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
             put("url", kotlinx.serialization.json.JsonPrimitive(url))
             if (headers.isNotEmpty()) put("headers", kotlinx.serialization.json.JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }))
         }
+        putMcp(name, body)
+    }
+
+    internal suspend fun updateMcpHeaders(name: String, url: String, headers: Map<String, String>): Result<Unit> = runCatching {
+        val config = mcpList().getOrThrow().firstOrNull { it.name == name && it.saved }?.config
+        check(config != null && config.str("type") == "remote" && config.str("url") == url && McpDeviceId.isAppEndpoint(url)) {
+            L.settings.mcpDeviceId.serverChanged
+        }
+        val updated = JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) })
+        putMcp(name, JsonObject(config + ("headers" to updated)))
+    }
+
+    private suspend fun putMcp(name: String, body: JsonObject) {
         val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name"))
             .put(OpenCodeJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)).build())).obj()
         if (o.bool("success") != true) error(o.str("error") ?: "Could not add the MCP server")

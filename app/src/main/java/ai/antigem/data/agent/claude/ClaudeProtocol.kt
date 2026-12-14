@@ -103,7 +103,7 @@ data class ClaudeControlRequestBody(
     val subtype: String,
     val model: String? = null,
     val mode: String? = null,
-    val max_thinking_tokens: Int? = null,
+    val max_thinking_tokens: JsonElement? = null,
     val thinking_display: String? = null,
     val cancel_queued: Boolean? = null,
     val settings: JsonObject? = null,

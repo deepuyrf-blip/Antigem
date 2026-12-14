@@ -263,6 +263,16 @@ class CodexBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.
         CodexJson.decodeFromString<CodexProvidersResponse>(execute(Request.Builder().url(url("/providers" + if (detect) "?detect=1" else "")).get().build()))
     }
 
+    /** Saves the default stream idle timeout (seconds; 0 = Codex's default) for custom providers without their own. */
+    suspend fun saveDefaultIdleTimeout(seconds: Int): Result<Int> = runCatching {
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("default_idle_timeout_sec", kotlinx.serialization.json.JsonPrimitive(seconds.coerceAtLeast(0)))
+        }.toString().toRequestBody(jsonType)
+        val o = CodexJson.parseToJsonElement(execute(Request.Builder().url(url("/providers/_defaults")).put(body).build())).obj()
+        if (o.bool("success") != true) error(o.str("error") ?: "Could not save the timeout")
+        o.long("default_idle_timeout_sec")?.toInt() ?: seconds.coerceAtLeast(0)
+    }
+
     /** Adds (blank id) or updates [provider]; a blank key keeps the saved one. */
     suspend fun saveProvider(provider: CodexProvider): Result<CodexProviderResponse> = runCatching {
         val body = CodexJson.encodeToString(CodexProvider.serializer(), provider).toRequestBody(jsonType)

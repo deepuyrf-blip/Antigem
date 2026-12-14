@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,9 @@ import (
 )
 
 // --- settings.json --------------------------------------------------------------------------------
+
+// Serializes settings writes, including the read-modify-write operations for providers and MCP.
+var settingsMu sync.Mutex
 
 func (m *Manager) settingsPath() string { return filepath.Join(m.HomeDir, ".claude", "settings.json") }
 
@@ -100,13 +104,26 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 	path := m.settingsPath()
 	switch r.Method {
 	case http.MethodGet:
-		settings := map[string]interface{}{}
-		if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) > 0 {
-			if err := json.Unmarshal(data, &settings); err != nil {
-				writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "path": path, "error": "settings.json is not valid JSON: " + err.Error()})
-				return
-			}
+		settings, err := readSettingsFile(path)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "path": path, "error": err.Error()})
+			return
 		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "path": path, "settings": settings})
+	case http.MethodPatch:
+		var body struct {
+			APITimeoutSec *int32 `json:"api_timeout_sec"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.APITimeoutSec == nil || *body.APITimeoutSec < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "api_timeout_sec must be a nonnegative integer"})
+			return
+		}
+		settings, err := setAPITimeout(path, *body.APITimeoutSec)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"success": false, "path": path, "error": err.Error()})
+			return
+		}
+		m.invalidateCaches()
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "path": path, "settings": settings})
 	case http.MethodPut:
 		var body struct {
@@ -116,15 +133,70 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "settings object required"})
 			return
 		}
-		if err := writeJSONFile(path, body.Settings); err != nil {
+		settingsMu.Lock()
+		err := writeJSONFile(path, body.Settings)
+		settingsMu.Unlock()
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"success": false, "error": err.Error()})
 			return
 		}
 		m.invalidateCaches()
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "path": path})
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "GET or PUT"})
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "GET, PATCH or PUT"})
 	}
+}
+
+func readSettingsFile(path string) (map[string]json.RawMessage, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	settings := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return nil, fmt.Errorf("settings.json is not valid JSON: %w", err)
+		}
+		if settings == nil {
+			return nil, fmt.Errorf("settings.json must be a JSON object")
+		}
+	}
+	return settings, nil
+}
+
+func setAPITimeout(path string, seconds int32) (map[string]json.RawMessage, error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	settings, err := readSettingsFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var env map[string]json.RawMessage
+	if raw := settings["env"]; raw != nil {
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, fmt.Errorf("settings.json env must be a JSON object: %w", err)
+		}
+	}
+	if seconds == 0 {
+		if _, ok := env["API_TIMEOUT_MS"]; !ok {
+			return settings, nil
+		}
+		delete(env, "API_TIMEOUT_MS")
+	} else {
+		if env == nil {
+			env = map[string]json.RawMessage{}
+		}
+		env["API_TIMEOUT_MS"] = json.RawMessage(strconv.Quote(strconv.FormatInt(int64(seconds)*1000, 10)))
+	}
+	if len(env) == 0 {
+		delete(settings, "env")
+	} else {
+		settings["env"], err = json.Marshal(env)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return settings, writeJSONFile(path, settings)
 }
 
 func writeJSONFile(path string, v interface{}) error {
@@ -330,6 +402,8 @@ func (m *Manager) handleMcp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "valid name required"})
 			return
 		}
+		m.mcpMu.Lock()
+		defer m.mcpMu.Unlock()
 		// Claude refuses to add a name it is told to block: adding (or editing) a turned-off server turns it on again
 		if err := m.setMcpTurnedOff(req.Name, false); err != nil {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
@@ -371,6 +445,8 @@ func (m *Manager) handleMcp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "valid name required"})
 			return
 		}
+		m.mcpMu.Lock()
+		defer m.mcpMu.Unlock()
 		args := []string{"mcp", "remove"}
 		if s := q.Get("scope"); s != "" {
 			args = append(args, "--scope", s)
@@ -393,8 +469,6 @@ func (m *Manager) handleMcp(w http.ResponseWriter, r *http.Request) {
 // Turning an MCP server off: Claude's own /mcp disable keeps the choice per project folder, so a server is turned
 // off for every chat with Claude's `deniedMcpServers` setting in ~/.claude/settings.json instead ([{serverName}]).
 // Claude then neither starts it nor lists it: [withTurnedOffMcp] adds those servers back to the list as "disabled".
-
-var mcpSettingsMu sync.Mutex
 
 // turnedOffMcp is the names in settings.json's deniedMcpServers.
 func (m *Manager) turnedOffMcp() map[string]bool {
@@ -421,8 +495,8 @@ func (m *Manager) turnedOffMcp() map[string]bool {
 
 // setMcpTurnedOff adds [name] to deniedMcpServers (off) or takes it out (on); other settings stay as they are.
 func (m *Manager) setMcpTurnedOff(name string, off bool) error {
-	mcpSettingsMu.Lock()
-	defer mcpSettingsMu.Unlock()
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	path := m.settingsPath()
 	settings := map[string]interface{}{}
 	if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) > 0 {

@@ -209,6 +209,8 @@ data class DshConfig(
     val model_titles: Boolean = true,
     /** Stop dsh (~300 MB) after this long without a running chat; 0 = keep it running. */
     val idle_stop_minutes: Int = 30,
+    /** Default stream idle timeout in seconds for built-in pi-ai routes and custom providers without their own; 0 = default. */
+    val response_timeout_sec: Int = 0,
     /** Browser access: dsh also serves its web UI on 127.0.0.1:[web_port]. */
     val web: Boolean = false,
     val web_port: Int = 0,

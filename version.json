@@ -1,17 +1,13 @@
 {
-  "version_code": 167,
-  "version_name": "2.1.9",
+  "version_code": 168,
+  "version_name": "2.2.0",
   "min_supported_version_code": 2,
   "changelog": [
-    "Codex now shows Saved accounts under the account card on Settings > Codex > Account, so several ChatGPT logins can be kept and switched with one tap.",
-    "Built-in browser can upload files now: the system file picker, several files at once, accept-type filtering and camera capture. Toggle it under File uploads in the browser menu.",
-    "Agent logos show in New Chat, Settings, onboarding and the Sessions drawer (with icon filters), and Jarvis is in the New Chat agent picker.",
-    "Antigravity can stop its telemetry uploads on metered connections (Settings > Antigravity).",
-    "Antigravity sign-in can be retried cleanly after you cancel the browser prompt.",
-    "Unsent New Chat drafts survive switching conversations.",
-    "The chat input card is slightly translucent when a theme wallpaper is on.",
-    "Fixed a crash on some devices during beta update initialization.",
-    "Security: git argument injection and diff path traversal are blocked.",
+    "Synced to upstream v2.0.9-beta.6: redesigned group and team chats in the sidebar, team member model/provider changes apply on their next reply, a draggable Virtual screen preview button, the floating pet comes back after the app is closed or the phone reboots, and startup crashes are fixed.",
+    "Codex and Claude Code show when a custom API is configured, and New Chat offers those models while keeping your draft. Codex also shows when you are on an OpenAI API key and offers Switch to ChatGPT.",
+    "OpenCode loads its models automatically and a provider switch applies before the next message, including after a rate-limit error.",
+    "You can open the model picker during a reply and switch once it finishes, and idle chats no longer show a reply in progress.",
+    "Kept from before: Codex Saved accounts card under Account & CLI, the ChatGPT Web preset in custom providers, chats loading 25 turns instead of 100, and Claude no longer pulling the full history.",
     "New way of loading chats, made so long chats open fast and can't crash the app by running out of memory: a chat now opens on its newest messages and loads older ones as you scroll up, for every agent (Antigravity, Claude Code, Codex, OpenCode and DeepSeek Harness). Chats you opened recently show at once while they load, and once you are back at the end of a chat its older part is let go again",
     "Big tool outputs in a chat come in shortened, and the full text loads when you open the tool's card. Opening a chat no longer flashes or jumps up and down while it loads",
     "Chats always open at their end (the remembered scroll position is gone). Whenever you have scrolled up, a \u2193 button in the middle takes you back to the end; the \u2191 button is gone",
@@ -35,16 +31,18 @@
   ],
   "is_critical": false,
   "beta": {
-    "version_code": 164,
-    "version_name": "2.0.9-beta.3",
+    "version_code": 167,
+    "version_name": "2.0.9-beta.6",
     "changelog": [
-      "Built-in browser now supports file uploads with the system file picker (single and multiple files, accept-type filtering, and camera capture). Toggle it anytime under File uploads in the browser menu; the menu button now uses a three-line menu icon",
-      "Agent logos now appear in New Chat, Settings, onboarding, and the Sessions drawer (with icon filters), and Jarvis is available in the New Chat agent picker",
-      "Added an optional Disable AGY telemetry uploads setting for Antigravity to block Clearcut uploads on metered connections",
-      "Antigravity sign-in can now be retried cleanly after canceling the browser prompt",
-      "Unsent New Chat drafts are now preserved when switching conversations",
-      "Chat input card is now slightly translucent when a theme wallpaper is active",
-      "Fixed a crash on some devices during beta update initialization"
+      "Redesigned group and team chats. They now appear alongside other conversations in the sidebar, and the sidebar and New Chat offer shortcuts to start a group, message a member, or open Teams Hub",
+      "Changing a team member's model or provider now takes effect on their next reply in an existing chat. Teams overflow menus now open next to their buttons",
+      "Added a draggable button that opens the live Virtual screen preview while the display is running. Minimize the preview to return to the button",
+      "The floating pet now comes back after Android closes AntiGem or you swipe the app out of Recents. With Always enabled, it also returns after a reboot. Choosing Exit hides it until you reopen AntiGem",
+      "Fixed a startup crash and an issue that prevented agents from starting when you opened AntiGem through a floating chat",
+      "Codex and Claude Code now show when a custom API is configured. If your selected model requires sign-in, New Chat offers configured API models and keeps your draft. Codex also shows when you're using an OpenAI API key and offers Switch to ChatGPT in Account & CLI",
+      "OpenCode now loads its models automatically, including when you use another agent by default. Model and provider switches take effect before the next message, including after a rate-limit error",
+      "You can open the model picker and check usage during a reply, then switch models once the reply finishes or you stop it. Fixed idle chats showing a reply in progress after switching conversations in OpenCode, Codex, or DeepSeek Harness",
+      "The token usage pill now has a borderless look and softer colors for input, output, cache hits, cost, and model name"
     ]
   }
 }

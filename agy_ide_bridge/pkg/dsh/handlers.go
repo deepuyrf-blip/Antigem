@@ -288,9 +288,10 @@ func (m *Manager) handleConfig(w http.ResponseWriter, r *http.Request) {
 		Keys            map[string]string `json:"keys"`
 		CustomProviders *[]CustomProvider `json:"custom_providers"`
 		Mcp             *[]McpServer      `json:"mcp"`
-		ModelTitles     *bool             `json:"model_titles"`
-		IdleStopMinutes *int              `json:"idle_stop_minutes"`
-		Web             *bool             `json:"web"`
+		ModelTitles        *bool             `json:"model_titles"`
+		IdleStopMinutes    *int              `json:"idle_stop_minutes"`
+		ResponseTimeoutSec *int              `json:"response_timeout_sec"`
+		Web                *bool             `json:"web"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		badRequest(w, "invalid JSON")
@@ -322,6 +323,13 @@ func (m *Manager) handleConfig(w http.ResponseWriter, r *http.Request) {
 			v = 0
 		}
 		cfg.IdleStopMinutes = &v
+	}
+	if body.ResponseTimeoutSec != nil {
+		v := *body.ResponseTimeoutSec
+		if v < 0 {
+			v = 0
+		}
+		cfg.ResponseTimeoutSec = v
 	}
 	if body.Web != nil {
 		cfg.Web = *body.Web
