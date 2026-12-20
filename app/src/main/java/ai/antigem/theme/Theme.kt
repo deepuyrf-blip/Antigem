@@ -1,16 +1,12 @@
 package ai.antigem.theme
 
 import android.app.Activity
-import android.os.Build
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -21,11 +17,13 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+
 val LocalIsDarkTheme = staticCompositionLocalOf { false }
 
 @Composable
@@ -85,14 +83,47 @@ fun isSystemInDarkThemeRobust(): Boolean {
 }
 
 @Composable
+internal fun baseScheme(appearance: EtaAppearance, dark: Boolean, system: Boolean): EtaScheme {
+    val raw = appearance.controller(dark, system).currentColors()
+    val language = ai.antigem.i18n.LanguageManager.version
+    val name = remember(language, appearance, dark) { appearance.summary(dark) }
+    // Controller results precede the mutable copy held by MiuixTheme.
+    return remember(raw, dark, appearance, name) {
+        val colors = if (dark && appearance.monet && appearance.pureBlack) {
+            raw.copy(background = Color.Black, surface = Color.Black)
+        } else raw
+        EtaScheme(colors, dark, name)
+    }
+}
+
+/** For secondary windows without a chat view model. */
+@Composable
+internal fun savedDarkMode(): Boolean {
+    val context = LocalContext.current.applicationContext
+    val prefs = remember(context) { ai.antigem.data.preferences.AuthPreferences(context) }
+    val mode by prefs.themeMode.collectAsState(initial = remember(prefs) { prefs.getThemeModeSync() })
+    val system = isSystemInDarkThemeRobust()
+    return when (mode) {
+        "DARK" -> true
+        "LIGHT" -> false
+        else -> system
+    }
+}
+
+@Composable
 fun GeminiTheme(
-    darkTheme: Boolean = isSystemInDarkThemeRobust(),
+    darkTheme: Boolean = savedDarkMode(),
     content: @Composable () -> Unit
 ) {
-    // the light or dark theme the user picked (Settings → Themes, or theme_mcp); see ThemeManager
-    ThemeManager.setEffectiveDark(darkTheme)
-    val colorScheme = ThemeManager.schemeOf(ThemeManager.themeFor(darkTheme))
-    // the terminal emulator takes its colors from the theme too
+    val appearance = ThemeManager.appearance
+    val system = ThemeManager.mode() == "SYSTEM"
+    val day = baseScheme(appearance, false, system)
+    val night = baseScheme(appearance, true, system)
+    val base = if (darkTheme) night else day
+    val chat = remember(base, appearance) {
+        EtaScheme(base.colors.homeChat(appearance, darkTheme), darkTheme, base.theme.name)
+    }
+    ThemeManager.publish(day.theme, night.theme, darkTheme)
     val themeColors = ThemeManager.colors
     SideEffect { ThemeTerminal.apply(themeColors) }
 
@@ -102,13 +133,14 @@ fun GeminiTheme(
         if (activity != null && activity !is ai.antigem.ui.bubble.FloatingChatActivity) {
             SideEffect {
                 val window = activity.window
+                val colorScheme = if (activity is ai.antigem.MainActivity) chat.material else base.material
                 // Transparent, not the theme colour: the app paints its own background behind the status bar
                 // (edge-to-edge), so the drawer and its scrim can extend over it. On targetSdk 28 an opaque colour
                 // is drawn on top of the app and hid the top of the drawer.
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
-                window.navigationBarColor = colorScheme.background.toArgb()
+                window.navigationBarColor = colorScheme.surface.toArgb()
                 // what shows behind the app during transitions: the theme, not the white splash layer
-                window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(colorScheme.background.toArgb()))
+                window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(colorScheme.surface.toArgb()))
                 val insetsController = WindowCompat.getInsetsController(window, view)
                 insetsController.isAppearanceLightStatusBars = !darkTheme
                 insetsController.isAppearanceLightNavigationBars = !darkTheme
@@ -117,9 +149,12 @@ fun GeminiTheme(
     }
 
     // the app language (Settings → Language, or language_mcp): a new value redraws every screen once in the new
-    // language, keeping its state; a right-to-left language turns the layout around
+    // language, keeping its state; the layout direction always follows the app language (never the phone's system RTL)
     val languageVersion = ai.antigem.i18n.LanguageManager.version
     val rtl = ai.antigem.i18n.LanguageManager.isRtl
+    if (!view.isInEditMode) {
+        SideEffect { ai.antigem.i18n.syncViewLayoutDirection(view, rtl) }
+    }
     // Compose's own copies (selected text, text fields) skip text too big for the clipboard instead of crashing
     val context = androidx.compose.ui.platform.LocalContext.current
     val platformClipboard = androidx.compose.ui.platform.LocalClipboard.current
@@ -127,20 +162,17 @@ fun GeminiTheme(
         if (platformClipboard is ai.antigem.data.clipboard.SafeComposeClipboard) platformClipboard
         else ai.antigem.data.clipboard.SafeComposeClipboard(context, platformClipboard)
     }
-    val provided = buildList {
-        add(LocalIsDarkTheme provides darkTheme)
-        add(ai.antigem.i18n.LocalLanguageVersion provides languageVersion)
-        add(androidx.compose.ui.platform.LocalClipboard provides safeClipboard)
-        if (rtl) add(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl)
-    }.toTypedArray()
-    // the theme's font, for the few themes that have one (TEST, see ThemeExtras)
-    val themeId = ThemeManager.themeFor(darkTheme).id
-    val typography = androidx.compose.runtime.remember(themeId) { ThemeExtras.typographyFor(themeId) }
-    CompositionLocalProvider(*provided) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = typography,
-            content = content
-        )
+    val layoutDirection = ai.antigem.i18n.appLayoutDirection(rtl)
+    CompositionLocalProvider(
+        // AntiGem owns the window insets listeners, including IME animation callbacks.
+        top.yukonga.miuix.kmp.theme.LocalDisplayCutoutFixEnabled provides false,
+        LocalBaseScheme provides base,
+        LocalChatScheme provides chat,
+        LocalIsDarkTheme provides darkTheme,
+        ai.antigem.i18n.LocalLanguageVersion provides languageVersion,
+        androidx.compose.ui.platform.LocalClipboard provides safeClipboard,
+        androidx.compose.ui.platform.LocalLayoutDirection provides layoutDirection
+    ) {
+        EtaSurface(base, content)
     }
 }

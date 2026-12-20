@@ -7,7 +7,6 @@ pluginManagement {
                 includeGroupByRegex("com\\.google.*")
             }
         }
-        // Google's Maven Central mirror first: repo.maven.apache.org rate-limits CI runners (HTTP 429)
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()
@@ -23,7 +22,6 @@ dependencyResolutionManagement {
                 includeGroupByRegex("com\\.google.*")
             }
         }
-        // Google's Maven Central mirror first: repo.maven.apache.org rate-limits CI runners (HTTP 429)
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         maven("https://jitpack.io")
@@ -36,6 +34,8 @@ plugins {
 
 rootProject.name = "Gemini"
 include(":app")
+include(":wire-proto")
+include(":i18n-core", ":chat-models", ":chat-engine", ":pet-engine")
 // Keep the upstream Termux source and AntiGem's Gradle/NDK configuration in separate directories.
 include(":termux-terminal-emulator")
 project(":termux-terminal-emulator").projectDir = file("termux-terminal-emulator-build")

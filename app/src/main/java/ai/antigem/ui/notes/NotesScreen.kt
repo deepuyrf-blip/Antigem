@@ -1,5 +1,6 @@
 package ai.antigem.ui.notes
 
+import ai.antigem.ui.components.AppDropdownMenu
 import android.content.Context
 import android.net.Uri
 import android.text.format.DateUtils
@@ -184,6 +185,7 @@ fun NotesScreen(
                 )
             } else {
                 NotesList(
+                    isVisible = isVisible,
                     notes = notes,
                     onClose = onClose,
                     onOpen = { openId = it.id },
@@ -201,6 +203,7 @@ fun NotesScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesList(
+    isVisible: Boolean,
     notes: List<Note>,
     onClose: () -> Unit,
     onOpen: (Note) -> Unit,
@@ -216,6 +219,14 @@ private fun NotesList(
     var showMoreMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val searchFocus = remember { FocusRequester() }
+    fun back() {
+        if (!isVisible) return
+        if (searching) {
+            searching = false
+            query = ""
+        } else onClose()
+    }
+    BackHandler(enabled = isVisible && searching, onBack = ::back)
 
     val q = query.trim().lowercase()
     val shown = notes.asSequence()
@@ -241,11 +252,11 @@ private fun NotesList(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { if (searching) { searching = false; query = "" } else onClose() }) {
+                    IconButton(onClick = ::back) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = L.common.back)
                     }
                     if (searching) {
-                        LaunchedEffect(Unit) { searchFocus.requestFocus() }
+                        LaunchedEffect(isVisible) { if (isVisible) searchFocus.requestFocus() }
                         PlainField(
                             value = query,
                             onValueChange = { query = it },
@@ -260,7 +271,7 @@ private fun NotesList(
                         IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, contentDescription = L.common.search) }
                         Box {
                             IconButton(onClick = { showMoreMenu = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = L.common.more) }
-                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            AppDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                                 DropdownMenuItem(
                                     text = { Text(L.notes.screen.exportNotes) },
                                     leadingIcon = { Icon(Icons.Outlined.FileUpload, null) },
@@ -331,7 +342,7 @@ private fun NotesList(
                 FloatingActionButton(onClick = { showNewMenu = true }, containerColor = ClaudeTerracotta, contentColor = MaterialTheme.colorScheme.onPrimary) {
                     Icon(Icons.Outlined.Add, contentDescription = L.notes.screen.new)
                 }
-                DropdownMenu(expanded = showNewMenu, onDismissRequest = { showNewMenu = false }) {
+                AppDropdownMenu(expanded = showNewMenu, onDismissRequest = { showNewMenu = false }) {
                     DropdownMenuItem(
                         text = { Text(L.notes.screen.note) },
                         leadingIcon = { Icon(Icons.Outlined.EditNote, null) },
@@ -495,7 +506,7 @@ private fun NoteEditor(note: Note, onBack: () -> Unit, onDelete: () -> Unit) {
                 }
                 Box {
                     IconButton(onClick = { showMenu = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = L.common.more) }
-                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    AppDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                         if (note.kind == NoteKind.TODO) {
                             DropdownMenuItem(
                                 text = { Text(L.notes.screen.checkAll) },

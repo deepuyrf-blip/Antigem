@@ -29,10 +29,16 @@ type codexSavedAccount struct {
 	file string
 }
 
+type codexCurrent struct {
+	SignedIn bool   `json:"signedIn"`
+	Email    string `json:"email,omitempty"`
+	Plan     string `json:"plan,omitempty"`
+}
+
 type codexAccountsState struct {
 	Supported bool                `json:"supported"`
 	SignedIn  bool                `json:"signedIn"`
-	Current   *codexSavedAccount  `json:"current,omitempty"`
+	Current   *codexCurrent       `json:"current,omitempty"`
 	Accounts  []codexSavedAccount `json:"accounts"`
 }
 
@@ -155,7 +161,7 @@ func (h *Handler) codexAccountsState() codexAccountsState {
 		email, plan, ok := codexIdentity(raw)
 		if ok {
 			st.SignedIn = true
-			st.Current = &codexSavedAccount{ID: "current", Email: email, Plan: plan}
+			st.Current = &codexCurrent{SignedIn: true, Email: email, Plan: plan}
 		}
 	}
 	if st.Accounts == nil {

@@ -2,6 +2,9 @@ package ai.antigem.data.agent.opencode
 
 import android.app.Application
 import android.util.Log
+import ai.antigem.data.agent.queue.QueueDelivery
+import ai.antigem.data.agent.queue.PendingMessage
+import ai.antigem.data.agent.queue.QueueTurn
 import ai.antigem.data.agent.AgentChatBackend
 import ai.antigem.data.agent.ChatSessionStore
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -89,6 +93,8 @@ class OpenCodeChatBackend(
     override val conversationError: StateFlow<String?> = _conversationError.asStateFlow()
     private val _isStreaming = MutableStateFlow(false)
     override val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
+    private val _queueTurn = MutableStateFlow<QueueTurn?>(null)
+    override val queueTurn: StateFlow<QueueTurn?> = _queueTurn.asStateFlow()
     private val _isLoadingConversation = MutableStateFlow(false)
     override val isLoadingConversation: StateFlow<Boolean> = _isLoadingConversation.asStateFlow()
 
@@ -278,6 +284,11 @@ class OpenCodeChatBackend(
     @Volatile private var commandNames: Set<String> = emptySet()
     @Volatile private var skillIds: Set<String> = emptySet()
     private var slashJob: Job? = null
+    private var slashDirectory: String? = null
+
+    private fun commandDirectory() =
+        store.currentConversation.value?.takeIf { it.agent == AgentKind.OPENCODE }?.let { workspacePath(it) }
+            ?: defaultWorkspaceUri().removePrefix("file://").takeIf { it.startsWith("/") }
 
     /**
      * Reads OpenCode's commands and skills for the open chat's folder (else the active project). OpenCode builds its skill
@@ -285,10 +296,15 @@ class OpenCodeChatBackend(
      */
     fun refreshSlashCommands() {
         slashJob?.cancel()
+        val dir = commandDirectory()
+        if (dir != slashDirectory) {
+            slashDirectory = dir
+            commandNames = emptySet()
+            skillIds = emptySet()
+            _slashCommands.value = emptyList()
+        }
         slashJob = backendScope.launch {
             delay(300) // a burst of skill.updated / command.updated events makes one read
-            val dir = store.currentConversation.value?.takeIf { it.agent == AgentKind.OPENCODE }?.let { workspacePath(it) }
-                ?: defaultWorkspaceUri().removePrefix("file://").takeIf { it.startsWith("/") }
             val q = dir?.let { "?directory=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
             for (attempt in 0 until 4) {
                 val commands = client.get("/command$q").getOrNull()?.obj()?.a("data").orEmpty().mapNotNull { it.obj() }
@@ -310,6 +326,7 @@ class OpenCodeChatBackend(
                         type = "skill", argumentHint = L.agent.openCodeChatBackend.whatToDo
                     )
                 }
+                if (!isActive || dir != commandDirectory()) return@launch
                 commandNames = cmdItems.map { it.name }.toSet()
                 skillIds = skillItems.map { it.name }.toSet()
                 _slashCommands.value = cmdItems + skillItems.sortedBy { it.name.lowercase() }
@@ -391,6 +408,7 @@ class OpenCodeChatBackend(
     }
 
     private fun attachTranscript(id: String?) {
+        _queueTurn.value = null
         watchdogJob?.cancel()
         watchdogJob = null
         attachedId = id
@@ -710,9 +728,9 @@ class OpenCodeChatBackend(
 
     // ------------------------------------------------------------------ AgentChatBackend
 
-    override fun startNewChat() {
-        val id = newId("ses", descending = true)
-        val conv = Conversation(
+    override fun startNewChat(draft: Conversation?) {
+        val id = draft?.id ?: newId("ses", descending = true)
+        val conv = draft ?: Conversation(
             id = id,
             title = "New Chat",
             modelId = _selectedModelId.value,
@@ -720,9 +738,11 @@ class OpenCodeChatBackend(
             workspaceUri = defaultWorkspaceUri(),
             agent = AgentKind.OPENCODE
         )
-        _selectedModelId.value = prefs.model.value.takeIf { p -> _availableModels.value.any { it.id == p } } ?: _selectedModelId.value
+        _selectedModelId.value = draft?.modelId?.takeIf { it.isNotBlank() } ?: prefs.model.value.takeIf { p -> _availableModels.value.any { it.id == p } } ?: _selectedModelId.value
         _variant.value = rememberedVariant(_selectedModelId.value)
         _agent.value = prefs.agent.value
+        // The worker resets the transcript later. Never publish the new id with the old messages.
+        _messages.value = emptyList()
         store.currentConversation.value = conv.copy(modelId = _selectedModelId.value)
         _conversationError.value = null
         _isLoadingConversation.value = false
@@ -919,16 +939,27 @@ class OpenCodeChatBackend(
         attachedId?.takeIf { it in createdSnapshot() }?.let { reload(it, latestOnly = true) }
     }
 
-    override fun sendMessage(content: String) {
-        val atts = store.attachments.value
-        if (content.isBlank() && atts.isEmpty()) return
-        val conv = store.currentConversation.value ?: return
-        if (conv.agent != AgentKind.OPENCODE) return
+    override fun sendMessage(content: String, delivery: QueueDelivery?) {
+        dispatchPrompt(content, delivery)
+    }
+
+    /** Opening this chat on a separate screen backend requires a real session and an accepted prompt. */
+    internal suspend fun sendForDisplay(content: String) {
+        var accepted = false
+        dispatchPrompt(content, null) { accepted = true }?.join()
+        check(accepted) { _conversationError.value ?: L.agent.openCodeChatBackend.opencodeDidNotTakeTheMessage }
+    }
+
+    private fun dispatchPrompt(content: String, delivery: QueueDelivery?, onAccepted: (() -> Unit)? = null): Job? {
+        val atts = delivery?.message?.attachments ?: store.attachments.value
+        if (content.isBlank() && atts.isEmpty()) return null
+        val conv = store.currentConversation.value ?: return null
+        if (conv.agent != AgentKind.OPENCODE) return null
         if (_state.value.isBlocking) {
             _toasts.tryEmit("OpenCode is not available: ${_state.value.label}. Check Settings → OpenCode.")
-            return
+            return null
         }
-        store.attachments.value = emptyList()
+        if (delivery == null) store.attachments.value = emptyList()
         val text = content.trim()
         val title = if (conv.title == "New Chat" || conv.title.isBlank()) {
             val first = ai.antigem.data.remote.PromptExpansion.collapse(text.ifBlank { L.agent.openCodeChatBackend.attachment }).lines().firstOrNull { it.isNotBlank() } ?: L.agent.openCodeChatBackend.chat
@@ -940,10 +971,19 @@ class OpenCodeChatBackend(
         _conversationError.value = null
         val msgId = newId("msg", descending = false)
         val variant = _variant.value
-        backendScope.launch(worker) {
+        return backendScope.launch(worker) {
+            if (delivery?.immediate == true && (attachedId != conv.id ||
+                    store.currentConversation.value?.id != conv.id || delivery.result.isCompleted)) {
+                delivery.rejected()
+                return@launch
+            }
             if (attachedId != conv.id) attachTranscript(conv.id)
             // OpenCode was still replying in this chat: the message waits in its queue (its checkpoint is mid-turn)
             val busy = transcript.isTurnActive || conv.id in activeTurns
+            if (busy && delivery != null) {
+                delivery.rejected()
+                return@launch
+            }
             // images show as previews, other files sent by the app by name; files by path come from the text's list
             val images = atts.filter { it.isImage && !it.base64.isNullOrBlank() }
             transcript.addLocalPrompt(msgId, text, atts.filter { !it.reference && it !in images }.map { it.name }, images)
@@ -970,6 +1010,7 @@ class OpenCodeChatBackend(
                 }
                 val r = client.post("/session", body)
                 if (r.isFailure) {
+                    delivery?.rejected()
                     fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.couldNotStartTheOpencodeChat, r.exceptionOrNull())
                     return@launch
                 }
@@ -998,17 +1039,24 @@ class OpenCodeChatBackend(
                 if (syncSeq != null && modelRefJson(wantedModel, variant) != null) {
                     val switched = syncSessionModel(conv.id, wantedModel, variant, syncSeq)
                     if (switched.isFailure) {
-                        fail(conv.id, msgId, pendingTurn, "Could not switch the model", switched.exceptionOrNull())
+                        delivery?.rejected()
+                    fail(conv.id, msgId, pendingTurn, "Could not switch the model", switched.exceptionOrNull())
                         return@launch
                     }
                 }
             }
             // project checkpoint (when on): the files right before OpenCode gets the message
-            if (busy) ai.antigem.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(AgentKind.OPENCODE, conv.id, updated.workspaceUri, msgId, text)
+            if (busy || delivery?.immediate == true) ai.antigem.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(AgentKind.OPENCODE, conv.id, updated.workspaceUri, msgId, text)
             else ai.antigem.data.checkpoint.ProjectCheckpoints.beforeTurn(AgentKind.OPENCODE, conv.id, updated.workspaceUri, msgId, text)
             val files = mutableListOf<JsonObject>()
             val notes = mutableListOf<String>()
             for (a in atts) attachmentPart(a, files, notes)
+            if (delivery?.immediate == true && (delivery.result.isCompleted || attachedId != conv.id ||
+                    store.currentConversation.value?.id != conv.id || activeTurns[conv.id] !== pendingTurn)) {
+                delivery.rejected()
+                fail(conv.id, msgId, pendingTurn, L.queue.unconfirmed, null)
+                return@launch
+            }
             val promptText = (listOf(text) + notes).filter { it.isNotBlank() }.joinToString("\n\n")
             // "/name …" picked from the "/" menu: one of OpenCode's commands runs through its command call (OpenCode
             // stores the command's own prompt as the message, so the typed one is dropped); a skill is attached
@@ -1021,6 +1069,7 @@ class OpenCodeChatBackend(
                     put("text", (listOf(args) + notes).filter { it.isNotBlank() }.joinToString("\n\n"))
                     if (files.isNotEmpty()) put("files", JsonArray(files))
                 })
+                if (r.isSuccess) { delivery?.accepted(); onAccepted?.invoke() } else delivery?.rejected()
                 if (r.isFailure) fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.opencodeDidNotRunSlashname(slashName), r.exceptionOrNull())
                 else if (attachedId == conv.id) {
                     transcript.dropLocal(msgId)
@@ -1034,6 +1083,7 @@ class OpenCodeChatBackend(
                 if (files.isNotEmpty()) put("files", JsonArray(files))
                 if (slashName != null && slashName in skillIds) put("skills", buildJsonArray { add(buildJsonObject { put("id", slashName) }) })
             })
+            if (r.isSuccess) { delivery?.accepted(); onAccepted?.invoke() } else delivery?.rejected()
             if (r.isFailure) fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.opencodeDidNotTakeTheMessage, r.exceptionOrNull())
         }
     }
@@ -1061,6 +1111,7 @@ class OpenCodeChatBackend(
     }
 
     private fun fail(id: String, msgId: String, pendingTurn: ActiveTurn?, title: String, e: Throwable?) {
+        store.onTurnEnded(kind, id, true, false)
         Log.w(TAG, "$title: ${e?.message}")
         val abandonedTurn = pendingTurn != null && activeTurns[id] === pendingTurn
         if (abandonedTurn) {
@@ -1077,6 +1128,15 @@ class OpenCodeChatBackend(
 
     /** Stops a chat's turn, open or not. */
     suspend fun interrupt(id: String): Result<Unit> = client.post("/session/$id/interrupt").map { }
+
+    override suspend fun interruptForQueue(turn: QueueTurn, message: PendingMessage): Boolean = withContext(worker) {
+        if (attachedId != turn.chat || store.currentConversation.value?.id != turn.chat ||
+            transcript.pendingPermissions.isNotEmpty() || transcript.pendingForms.isNotEmpty() ||
+            transcript.compacting) return@withContext false
+        val active = activeTurns[turn.chat] ?: return@withContext !transcript.isTurnActive
+        if (active.startedAt.toString() != turn.id) return@withContext false
+        interrupt(turn.chat).isSuccess
+    }
 
     override fun stopStreaming() {
         val id = store.currentConversation.value?.takeIf { it.agent == AgentKind.OPENCODE }?.id ?: return
@@ -1184,6 +1244,43 @@ class OpenCodeChatBackend(
             client.api("PATCH", "/session/$id", buildJsonObject { put("archived", archived) })
                 .onSuccess { refreshSessions() }
                 .onFailure { _toasts.tryEmit("Could not ${if (archived) "archive" else "unarchive"} the chat: ${it.message}") }
+        }
+    }
+
+    /** Newest page first. Discard each transcript once memory has extracted its text. */
+    internal suspend fun memoryPages(id: String, tailOnly: Boolean, consume: (List<ChatMessage>) -> Boolean) {
+        var limit = if (tailOnly) 32 else 100
+        var carriedBytes = 0L
+        val seen = mutableSetOf<String>()
+        val items = mutableListOf<JsonObject>()
+        var query = "order=desc"
+        while (true) {
+            var pageBytes = 0L
+            val page = try {
+                client.memoryMessages("/session/$id/message?limit=$limit&$query&antigem_preview=1") { pageBytes = it }
+            } catch (e: ai.antigem.data.memory.MemoryPageTooLarge) {
+                if (limit == 1) throw e
+                limit /= 2
+                continue
+            }
+            items.addAll(checkNotNull(page.a("data")).map { checkNotNull(it.obj()) })
+            val next = page.o("cursor").str("next")?.takeIf { it.isNotBlank() }
+            // A page may split a reply. Carry the partial exchange to the next older page.
+            val end = if (tailOnly || next == null) items.size else items.indexOfLast { it.str("type") == "user" } + 1
+            if (end > 0) {
+                val t = OpenCodeTranscript(id)
+                t.loadHistory(items.subList(0, end), active = false)
+                if (consume(t.toChatMessages(id))) return
+                items.subList(0, end).clear()
+                carriedBytes = if (items.isEmpty()) 0 else pageBytes
+            } else {
+                // A single reply can span many pages of tool events.
+                carriedBytes += pageBytes
+                if (carriedBytes > (12L shl 20)) throw ai.antigem.data.memory.MemoryPageTooLarge()
+            }
+            if (tailOnly || next == null) return
+            check(seen.add(next))
+            query = "cursor=" + java.net.URLEncoder.encode(next, "UTF-8")
         }
     }
 
@@ -1561,6 +1658,7 @@ class OpenCodeChatBackend(
             }
             "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle" ->
                 sid?.let {
+                    store.onTurnEnded(kind, it, type == "session.execution.failed", type == "session.execution.interrupted")
                     activeTurns.remove(it)
                     if (running.remove(it)) publishConversations()
                 }
@@ -1641,9 +1739,15 @@ class OpenCodeChatBackend(
 
     private fun emitNow() {
         val id = attachedId ?: return
-        _messages.value = ai.antigem.ui.chat.ChatPerf.emit { transcript.toChatMessages(id) }
+        val messages = ai.antigem.ui.chat.ChatPerf.emit { transcript.toChatMessages(id) }
+        if (store.currentConversation.value?.id != id) return
+        _messages.value = messages
         _pendingPermissions.value = transcript.pendingPermissions.values.toList()
         _isStreaming.value = transcript.isTurnActive
+        _queueTurn.value = activeTurns[id]?.takeIf {
+            transcript.isTurnActive && !transcript.compacting && transcript.pendingForms.isEmpty() &&
+                synchronized(created) { id in created }
+        }?.let { QueueTurn(id, it.startedAt.toString()) }
         _notice.value = when {
             transcript.compacting -> L.agent.openCodeChatBackend.compactingTheConversation
             else -> transcript.retryNotice

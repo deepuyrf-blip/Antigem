@@ -5,6 +5,7 @@ import ai.antigem.data.remote.core.AgyCsrfManager
 import ai.antigem.data.remote.dto.AgyStreamFrameDto
 import ai.antigem.data.remote.services.*
 import ai.antigem.domain.chat.TrajectoryParser
+import ai.antigem.domain.chat.extractAttachedFiles
 import ai.antigem.domain.model.AiModel
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.Conversation
@@ -229,9 +230,10 @@ class AgyHubClient {
         cascadeId: String,
         hubUrl: String = AuthPreferences.currentHubUrl,
         stepsPage: exa.language_server_pb.Slice? = null,
-        disableRehydration: Boolean = false
+        disableRehydration: Boolean = false,
+        executorPage: exa.language_server_pb.Slice? = null
     ): Flow<exa.language_server_pb.StreamAgentStateUpdatesResponse> =
-        chatService.streamAgentStateUpdates(cascadeId, hubUrl, stepsPage, disableRehydration)
+        chatService.streamAgentStateUpdates(cascadeId, hubUrl, stepsPage, disableRehydration, executorPage)
 
 
     suspend fun cancelCascadeInvocation(
@@ -383,14 +385,14 @@ class AgyHubClient {
         TrajectoryParser.findLastUserStepIndex(steps)
 
     fun parseStepsToChatMessages(stepsJson: String, conversationId: String): List<ChatMessage> =
-        TrajectoryParser.parseStepsToChatMessages(stepsJson, conversationId)
+        TrajectoryParser.parseStepsToChatMessages(stepsJson, conversationId, ::extractAttachedFiles)
 
     fun parseStepsArrayToChatMessages(
         steps: JSONArray,
         conversationId: String,
         cascadeStatus: String = ""
     ): List<ChatMessage> =
-        TrajectoryParser.parseStepsArrayToChatMessages(steps, conversationId, cascadeStatus)
+        TrajectoryParser.parseStepsArrayToChatMessages(steps, conversationId, cascadeStatus, ::extractAttachedFiles)
 
     fun extractToolCallFromStep(
         step: JSONObject,
