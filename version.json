@@ -1,11 +1,12 @@
 {
-  "version_code": 172,
-  "version_name": "3.0.0",
+  "version_code": 175,
+  "version_name": "3.0.1",
   "min_supported_version_code": 2,
   "changelog": [
-    "Synced to upstream v3.0.0-alpha.2: every feature and fix Santosh shipped in v3 alpha 1 and alpha 2.",
+    "Synced to upstream v3.0.0-beta.2: chat wallpaper, /antigem guide, Fish Audio and ElevenLabs voices, read-aloud prefetch, command counter, Codex questions fix, chat reconnect.",
+    "Also carries everything from beta.1: Liquid Glass, custom fonts, navigation pills, Codex realtime voice and turn steering, GitLab integration, OpenCode web mode, new Termux bootstrap, context variables, Find in Files.",
     "Kept our custom features: Codex Saved accounts card, ChatGPT Web preset, faster Codex/Claude chat, Codex auth path fallbacks.",
-    "Build fixes: Termux sources committed as plain folders, netcap release taken from upstream, Maven Central mirror with retry.",
+    "Build fixes: Termux sources as plain folders, netcap from upstream, Maven Central mirror.",
     "This is the final update for AntiGem v2: development is now shifting to AntiGem v3 (alpha testing starting soon), and the next update will go straight to v3",
     "Queue follow-up messages while any agent is replying. Edit, reorder or remove messages, pause the queue, or send each one manually",
     "In Settings \u2192 Agents \u2192 Message queue, choose how long to wait before sending the next message and whether to keep queued messages and attachments after a restart. Restored queues start paused for review",
@@ -48,21 +49,21 @@
   ],
   "is_critical": false,
   "beta": {
-    "version_code": 168,
-    "version_name": "2.0.9-beta.7",
+    "version_code": 173,
+    "version_name": "3.0.0-beta.2",
     "changelog": [
-      "Fixed crashes that could happen when AntiGem ran out of memory while loading long Antigravity chats, displaying large images or using the browser",
-      "Chats now load smaller image previews in the background so scrolling stays responsive. Antigravity shows previews of long notices and task results and frees memory when a reply finishes",
-      "Your first message and a working indicator now appear while a Teams DM opens. Fixed missing prompts in OpenCode and brief flashes of the previous conversation when starting a new chat",
-      "Queue follow-up messages while any agent is replying. Edit, reorder or remove messages, pause the queue, or send each one manually",
-      "In Settings \u2192 Agents \u2192 Message queue, choose how long to wait before sending the next message and whether to keep queued messages and attachments after a restart. Restored queues start paused for review",
-      "Teams members can now look up older decisions and exact messages in chats they have access to, including earlier DMs after a fresh start. They can also check their own work history and read the messages around a match",
-      "One-to-one Teams chats now use the agent and model you choose in New Chat. Group chats and tasks keep each member's configured agent and model",
-      "Group chats have more space around the text you type. Picking an @mention now places the cursor after the name and a space",
-      "You can name an OpenCode provider account when connecting it or rename it later in OpenCode settings under Custom providers",
-      "Preview and choose a custom font in Settings \u2192 Terminal. The terminal also reads ~/.termux/font.ttf and uses ~/.termux/colors.properties when Use app theme is off",
-      "Agent Memory now skips unchanged history and saves only new exchanges. Fixed duplicate saves and cases where an older copy could overwrite newer messages",
-      "Menus and dialogs now follow the layout direction of your chosen app language even when your phone uses a different direction. Fixed crashes in cloud previews and mini apps in some languages"
+      "Customize your chat background in Settings \u2192 Appearance \u2192 Chat wallpaper. Preview 18 built-in scenes, follow light and dark mode, or choose your own photo. Adjust the fade or soften your photo",
+      "Type /antigem followed by a question in chat to get help with settings, shortcuts and troubleshooting from the built-in guide for your version of AntiGem",
+      "Choose and test voices from Fish Audio, ElevenLabs or a custom API in Settings \u2192 Chat & navigation \u2192 Read aloud. Chat and Jarvis can use separate voices and providers",
+      "Read aloud now loads the next part of a reply while you listen and caches online audio so you can skip back or replay it without another API request during the same session",
+      "A counter appears in chat when commands run for more than five seconds. Tap it to see each command, its status and elapsed time, or stop it where supported",
+      "Open the current agent's settings directly from the chat controls menu",
+      "The model picker is now centered and takes up at most half the window height",
+      "Fixed missing Codex questions so you can answer while Codex works or after it finishes. Tap an agent question's heading to collapse or expand it without losing your selections or typed answers",
+      "Chats now reconnect after a dropped connection and catch up on missed replies when you return to the app. Fixed Antigravity chats getting stuck after sending a message",
+      "Screenshots and other images returned by tools now stay grouped with the surrounding agent steps",
+      "Fixed large OpenCode screenshots failing to load. Expand the tool card to load the full image and tap to retry if needed",
+      "Settings search now keeps results visible and accepts new searches while the index refreshes"
     ]
   },
   "alpha": {

@@ -1,5 +1,6 @@
 package ai.antigem.data.remote
 
+import android.content.Context
 import ai.antigem.data.preferences.AuthPreferences
 import ai.antigem.data.remote.core.AgyCsrfManager
 import ai.antigem.data.remote.dto.AgyStreamFrameDto
@@ -101,7 +102,8 @@ class AgyHubClient {
         val upgradeSubscriptionText: String = "",
         val profilePictureUrl: String? = null,
         val grantedScopes: List<String> = emptyList(),
-        val isOffline: Boolean = false
+        val isOffline: Boolean = false,
+        val geminiKey: Boolean = false
     )
 
     suspend fun login(hubUrl: String = AuthPreferences.currentHubUrl): Result<exa.language_server_pb.AuthResult?> =
@@ -235,6 +237,8 @@ class AgyHubClient {
     ): Flow<exa.language_server_pb.StreamAgentStateUpdatesResponse> =
         chatService.streamAgentStateUpdates(cascadeId, hubUrl, stepsPage, disableRehydration, executorPage)
 
+
+    suspend fun listBackgroundTasks(id: String) = chatService.listBackgroundTasks(id)
 
     suspend fun cancelCascadeInvocation(
         cascadeId: String,
@@ -460,9 +464,10 @@ class AgyHubClient {
 
     suspend fun installCascadePlugin(
         plugin: ai.antigem.data.remote.dto.AvailableCascadePluginDto,
+        context: Context,
         hubUrl: String = AuthPreferences.currentHubUrl
     ): Result<Unit> =
-        pluginService.installCascadePlugin(plugin, hubUrl)
+        pluginService.installCascadePlugin(plugin, context, hubUrl)
 
     suspend fun getBuildWithGooglePlugins(
         hubUrl: String = AuthPreferences.currentHubUrl

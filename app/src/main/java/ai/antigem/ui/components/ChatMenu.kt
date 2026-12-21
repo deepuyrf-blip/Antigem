@@ -1,6 +1,6 @@
 package ai.antigem.ui.components
 
-import androidx.compose.ui.platform.LocalConfiguration
+import ai.antigem.ui.foundation.LocalUiWindowChrome
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.semantics.selected
@@ -39,7 +39,7 @@ internal fun ChatContextMenu(
         onDismissRequest = onDismiss,
         visual = { Text(title, maxLines = 1, modifier = Modifier.padding(horizontal = 12.dp)) }
     ) {
-        val showAgent = LocalConfiguration.current.screenHeightDp >= 300
+        val showAgent = LocalUiWindowChrome.current.windowDpSize.height >= 300.dp
         // The pressed row supplies the title. In short windows give the space to the actions.
         if (showAgent) {
             Row(
@@ -77,6 +77,19 @@ internal fun ChatMenuRow(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    ChatMenuRow(label, icon, detail = null, danger = danger, active = active, enabled = enabled, onClick = onClick)
+}
+
+@Composable
+internal fun ChatMenuRow(
+    label: String,
+    icon: ImageVector?,
+    detail: String?,
+    danger: Boolean = false,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val accent = when {
         !enabled -> colors.onSurface.copy(alpha = .45f)
@@ -101,10 +114,12 @@ internal fun ChatMenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            label, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 19.sp,
-            color = accent ?: colors.onSurface
-        )
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 14.sp, lineHeight = 19.sp, color = accent ?: colors.onSurface)
+            if (detail != null) {
+                Text(detail, fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
+            }
+        }
         if (active) Icon(Icons.Default.Check, null, Modifier.size(19.dp), tint = colors.primary)
         else if (icon != null) Icon(icon, null, Modifier.size(19.dp), tint = accent ?: colors.onSurfaceVariant)
     }
