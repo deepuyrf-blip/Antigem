@@ -18,21 +18,21 @@
             }
            </style>
 <rect class="bg" width="100%" height="100%" rx="14"/>
-<text x="30" y="43" class="heading" text-anchor="start">238 total release downloads</text>
-<text x="870" y="43" class="muted" text-anchor="end">24 Dec 2026 UTC</text>
-<text x="114" y="83" class="muted" text-anchor="end">238</text>
+<text x="30" y="43" class="heading" text-anchor="start">239 total release downloads</text>
+<text x="870" y="43" class="muted" text-anchor="end">25 Dec 2026 UTC</text>
+<text x="114" y="83" class="muted" text-anchor="end">239</text>
 <rect class="track" x="130" y="78" width="738" height="1"/>
 <text x="114" y="203" class="muted" text-anchor="end">222</text>
 <rect class="track" x="130" y="198" width="738" height="1"/>
-<polyline class="trend" points="130.0,198.0 376.0,93.0 622.0,78.0 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<polyline class="trend" points="130.0,198.0 314.5,99.2 499.0,85.1 683.5,85.1 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
 <text x="130" y="226" class="muted" text-anchor="start">21 Dec</text>
-<text x="870" y="226" class="muted" text-anchor="end">24 Dec</text>
+<text x="870" y="226" class="muted" text-anchor="end">25 Dec</text>
 <text x="30" y="280" class="heading" text-anchor="start">APK downloads by version</text>
 <text x="870" y="280" class="muted" text-anchor="end">Newest first</text>
 <text x="30" y="324" class="" text-anchor="start">v3.0.1</text>
 <rect class="track" x="210" y="308" width="550" height="20" rx="5"/>
-<rect class="bar" x="210" y="308" width="481.25" height="20" rx="5"/>
-<text x="870" y="324" class="" text-anchor="end">7</text>
+<rect class="bar" x="210" y="308" width="550.00" height="20" rx="5"/>
+<text x="870" y="324" class="" text-anchor="end">8</text>
 <text x="30" y="363" class="" text-anchor="start">v3.0.0</text>
 <rect class="track" x="210" y="347" width="550" height="20" rx="5"/>
 <rect class="bar" x="210" y="347" width="275.00" height="20" rx="5"/>
