@@ -18,15 +18,15 @@
             }
            </style>
 <rect class="bg" width="100%" height="100%" rx="14"/>
-<text x="30" y="43" class="heading" text-anchor="start">239 total release downloads</text>
-<text x="870" y="43" class="muted" text-anchor="end">25 Dec 2026 UTC</text>
-<text x="114" y="83" class="muted" text-anchor="end">239</text>
+<text x="30" y="43" class="heading" text-anchor="start">241 total release downloads</text>
+<text x="870" y="43" class="muted" text-anchor="end">26 Dec 2026 UTC</text>
+<text x="114" y="83" class="muted" text-anchor="end">241</text>
 <rect class="track" x="130" y="78" width="738" height="1"/>
 <text x="114" y="203" class="muted" text-anchor="end">222</text>
 <rect class="track" x="130" y="198" width="738" height="1"/>
-<polyline class="trend" points="130.0,198.0 314.5,99.2 499.0,85.1 683.5,85.1 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<polyline class="trend" points="130.0,198.0 277.6,109.6 425.2,96.9 572.8,96.9 720.4,90.6 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
 <text x="130" y="226" class="muted" text-anchor="start">21 Dec</text>
-<text x="870" y="226" class="muted" text-anchor="end">25 Dec</text>
+<text x="870" y="226" class="muted" text-anchor="end">26 Dec</text>
 <text x="30" y="280" class="heading" text-anchor="start">APK downloads by version</text>
 <text x="870" y="280" class="muted" text-anchor="end">Newest first</text>
 <text x="30" y="324" class="" text-anchor="start">v3.0.1</text>
