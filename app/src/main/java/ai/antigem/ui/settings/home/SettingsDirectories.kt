@@ -25,8 +25,8 @@ internal fun SettingsDirectory(
 ) {
     val color = ai.antigem.ui.settings.components.settingsCardColor()
     val accents = homeAccents()
-    fun link(id: SettingsSection, icon: ImageVector) = SettingsRowItem(
-        icon, accents[id.accentIndex], id.title, id = id.name
+    fun link(id: SettingsSection, icon: ImageVector, title: String = id.title) = SettingsRowItem(
+        icon, accents[id.accentIndex], title, id = id.name
     ) { open(SettingsRoute.of(id)) }
     fun agentLinks() = AgentKind.entries.mapNotNull { kind ->
         val id = kind.settingsSection
@@ -66,7 +66,8 @@ internal fun SettingsDirectory(
             ),
             L.settings.personal.layout to listOf(
                 link(CHAT_HEADER, SettingsHomeIcons.Appearance), link(AGENT_PICKER, SettingsHomeIcons.Agents), link(CHAT_SIDEBAR, SettingsHomeIcons.Sidebar),
-                link(CHAT_JUMP, SettingsHomeIcons.Jump), link(FLOATING_PILLS, SettingsHomeIcons.Pills)
+                link(CHAT_JUMP, SettingsHomeIcons.Jump), link(BOTTOM_NAVIGATION, SettingsHomeIcons.BottomBar),
+                link(FLOATING_PILLS, SettingsHomeIcons.Pills)
             ),
             L.settings.personal.shortcuts to listOf(
                 link(TEXT_SIZE, SettingsHomeIcons.TextSize), link(NOTIFICATIONS, SettingsHomeIcons.Alerts),
@@ -74,10 +75,14 @@ internal fun SettingsDirectory(
             )
         )
         AGENTS -> listOf(
-            null to listOf(link(AGENT_SELECTION, Icons.Outlined.Tune)),
+            null to listOf(
+                link(AGENT_SELECTION, Icons.Outlined.Tune),
+                link(UPDATES, Icons.Outlined.SystemUpdateAlt, L.settings.agentUpdates.title)
+            ),
             null to agentLinks(),
             L.settings.home.shared to listOf(
-                link(GLOBAL_CONTEXT, Icons.Outlined.Subject), link(AGENT_MEMORY, Icons.Outlined.History),
+                link(GLOBAL_CONTEXT, Icons.Outlined.Subject), link(ENVIRONMENT, Icons.Outlined.DataObject),
+                link(AGENT_MEMORY, Icons.Outlined.History),
                 link(EGM, Icons.Outlined.Groups), link(MESSAGE_QUEUE, SettingsHomeIcons.Clock),
                 link(NOTIFICATIONS, SettingsHomeIcons.Alerts)
             )

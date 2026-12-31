@@ -42,7 +42,8 @@ data class ExplorerListing(
     val path: String,
     val parent: String,
     val home: String,
-    val entries: List<ExplorerEntry>
+    val entries: List<ExplorerEntry>,
+    val storageInstance: String? = null
 )
 
 data class ExplorerRoot(val name: String, val path: String, val kind: String, val total: Long, val free: Long)
@@ -170,7 +171,7 @@ object FileExplorerApi {
         }
         val arr = o.optJSONArray("items") ?: JSONArray()
         val entries = (0 until arr.length()).map { parseEntry(arr.getJSONObject(it)) }
-        return Result.success(ExplorerListing(o.optString("currentPath"), o.optString("parentPath"), o.optString("homePath"), entries))
+        return Result.success(ExplorerListing(o.optString("currentPath"), o.optString("parentPath"), o.optString("homePath"), entries, o.optString("storageInstance").ifBlank { null }))
     }
 
     suspend fun roots(): Pair<String, List<ExplorerRoot>> {
@@ -302,6 +303,7 @@ object FileExplorerApi {
         length: Long,
         targetPath: String,
         conflict: String = "rename",
+        expectedBridge: String? = null,
         onProgress: (Long) -> Unit = {}
     ): FsResult = withContext(Dispatchers.IO) {
         val job = coroutineContext[kotlinx.coroutines.Job]
@@ -324,7 +326,9 @@ object FileExplorerApi {
             }
         }
         try {
-            val req = Request.Builder().url("$base/api/fs/upload?path=${enc(targetPath)}&conflict=$conflict").post(body).build()
+            val destination = expectedBridge ?: base
+            check(destination == base) { "Attachment host changed" }
+            val req = Request.Builder().url("$destination/api/fs/upload?path=${enc(targetPath)}&conflict=$conflict").post(body).build()
             transferClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string()
                 val o = runCatching { JSONObject(raw ?: "") }.getOrNull()

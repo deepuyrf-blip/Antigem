@@ -53,6 +53,7 @@ abstract class TrajectoryProcessor(
     protected abstract fun resolveCloudModel(name: String): String?
     protected abstract fun formatSize(bytes: Long): String
     protected abstract fun attachedFiles(text: String, idPrefix: String): List<ChatAttachment>
+    protected open fun visiblePrompt(text: String): String = text.trim()
 
     companion object {
         fun extractUserText(userInput: CortexStepUserInput?): String {
@@ -133,6 +134,11 @@ abstract class TrajectoryProcessor(
             CortexStepType.CORTEX_STEP_TYPE_CONVERSATION_HISTORY, CortexStepType.CORTEX_STEP_TYPE_KNOWLEDGE_ARTIFACTS,
             CortexStepType.CORTEX_STEP_TYPE_DIRECTORY_RULES
         )
+
+        fun isInternalStep(step: Step): Boolean =
+            step.type in INTERNAL_STEP_TYPES || step.ephemeral_message != null || step.finish != null ||
+                step.suggested_responses != null || step.plan_input != null ||
+                step.generic?.result?.step_render_info?.hidden == true
     }
 
     /**
@@ -193,13 +199,25 @@ abstract class TrajectoryProcessor(
     private var activeTurnStartStep: Int = 0
     /** Steps below this one are the part of a reply left out at a page's start (see ingestInitialFullSync); 0: none. */
     private var hiddenBelow: Int = 0
+    // A page wholly inside a long reply has no prompt to anchor its blocks yet.
+    // Keep just that exceptional page until a prompt gives it a real turn id.
+    private var unanchoredTail: java.util.SortedMap<Int, Step>? = null
     private var pendingUserTurn: ChatTurn.User? = null
+    // A pending prompt has no server index. Only use this lower bound for a legacy
+    // hub that echoes neither the client_message_id nor the client_msg: tag.
+    private var pendingFrom: Int? = null
+    private var waitingForPrompt = false
+    private var latestEcho: ChatTurn.User? = null
+    private var cloudPrompt = false
 
     /** Last frame's `fully_idle`: nothing (model, subagents, background work) is running in the conversation. */
     var fullyIdle: Boolean = true
         private set
     /** The trajectory's step count as the daemon last reported it. */
     @Volatile var totalStepsLength: Int = 0
+        private set
+    /** Exclusive end of the steps actually delivered, independent of a page's advertised total. */
+    @Volatile var receivedStepsLength: Int = 0
         private set
 
     /** The hub's latest context window reading for the chat (`/context`); null until it sent one. */
@@ -352,13 +370,16 @@ abstract class TrajectoryProcessor(
         if (m.id.isBlank() || m.hide_from_user) return@mapNotNull null
         val step = runCatching { Step.ADAPTER.decode(m.step_payload) }.getOrNull()
         val input = step?.user_input ?: return@mapNotNull null
-        val text = input.items.mapNotNull { it.text.takeIf { t -> t.isNotBlank() } }.joinToString("\n").ifBlank { input.query }
+        val text = input.items.mapNotNull { it.text.takeIf { t -> t.isNotBlank() } }.joinToString("\n").ifBlank { input.query.ifBlank { input.user_response } }
         val commands = input.items.filter { it.item?.slash_command != null }
         // a queued voice-call request: what was said, not the call's prompt
         val shown = VoiceTurn.displayText(text, input.tags)
+        // Some hub versions echo only client_message_id on a pending item.
+        val clientTag = CLIENT_MSG_TAG_PREFIX + input.client_message_id
+        val tags = if (input.client_message_id.isBlank() || clientTag in input.tags) input.tags else input.tags + clientTag
         QueuedEntry(
             m.id, if (commands.isEmpty()) shown else itemsText(input.items),
-            if (shown != text) input.media.filterNot { it.mime_type.startsWith("audio/") } else input.media, m.delivery_strategy, input.tags,
+            if (shown != text) input.media.filterNot { it.mime_type.startsWith("audio/") } else input.media, m.delivery_strategy, tags,
             commandItems = commands, plainText = text
         )
     }
@@ -395,6 +416,7 @@ abstract class TrajectoryProcessor(
         isWaitingInteraction = false
         fullyIdle = true
         totalStepsLength = 0
+        receivedStepsLength = 0
         pendingAgentMessages = emptyList()
         seenClientTags.clear()
         contextUsage = null
@@ -416,9 +438,14 @@ abstract class TrajectoryProcessor(
         stepBlocksCache = java.util.IdentityHashMap()
         activeStepsMap.clear()
         pendingUserTurn = null
+        pendingFrom = null
+        waitingForPrompt = false
+        latestEcho = null
+        cloudPrompt = false
         messageCache = java.util.IdentityHashMap()
         firstSeenAt.clear()
         hiddenBelow = 0
+        unanchoredTail = null
         _turns.value = emptyList()
         _artifacts.value = emptyList()
     }
@@ -427,30 +454,65 @@ abstract class TrajectoryProcessor(
      * Optimistically registers user prompt so UI feed never flickers or drops the user message
      * during the few milliseconds between sending and wire frame receipt.
      */
-    fun submitUserPrompt(text: String, attachments: List<ChatAttachment> = emptyList(), convId: String = "") {
+    fun submitUserPrompt(
+        text: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        convId: String = "",
+        clientMessageId: String = java.util.UUID.randomUUID().toString(),
+        firstPossibleStep: Int? = totalStepsLength.takeIf { it > 0 },
+        cloud: Boolean = false
+    ) {
         if (convId.isNotBlank()) {
             conversationId = convId
         }
+        if (hasSeenClientTag(CLIENT_MSG_TAG_PREFIX + clientMessageId)) return
         finalizeActiveTurn()
+        cloudPrompt = cloud
+        pendingFrom = firstPossibleStep
+        waitingForPrompt = true
         pendingUserTurn = ChatTurn.User(
-            stepIndex = activeTurnStartStep,
+            stepIndex = -1,
             text = text,
             attachments = attachments,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            clientMessageId = clientMessageId
         )
+        _turns.value = getTurns()
+    }
+
+    /** While uploads run, an unrelated terminal or browser may submit an identical
+     * prompt. A legacy echo can only belong to us beyond the tail at dispatch. */
+    fun markPromptDispatch(clientMessageId: String, firstPossibleStep: Int?) {
+        if (pendingUserTurn?.clientMessageId == clientMessageId) {
+            pendingFrom = firstPossibleStep?.let { maxOf(it, totalStepsLength, receivedStepsLength) }
+        }
+    }
+
+    /** Only a cancellation before dispatch should discard the bubble. A timed-out
+     * echo can still arrive, so leave its prompt available for reconciliation. */
+    fun stopAwaitingPrompt(clientMessageId: String, discard: Boolean) {
+        if (pendingUserTurn?.clientMessageId != clientMessageId) return
+        waitingForPrompt = false
+        if (discard) {
+            pendingUserTurn = null
+            pendingFrom = null
+        }
         _turns.value = getTurns()
     }
 
     fun cancelRunning() {
         isRunning = false
-        pendingUserTurn?.let { pending ->
-            val alreadyPresent = completedTurns.any { it is ChatTurn.User && it.stepIndex == pending.stepIndex }
-            if (!alreadyPresent) {
-                completedTurns.add(pending)
-            }
-        }
-        pendingUserTurn = null
+        waitingForPrompt = false
         _turns.value = getTurns()
+    }
+
+    /** The next page after a successful explicit rewind can legitimately predate the echo. */
+    fun allowRewind() {
+        latestEcho = null
+        cloudPrompt = false
+        pendingUserTurn = null
+        pendingFrom = null
+        waitingForPrompt = false
     }
 
     fun markStepResponded(stepIndex: Int) {
@@ -489,6 +551,32 @@ abstract class TrajectoryProcessor(
         val convId = update.conversation_id.takeIf { it.isNotBlank() }
         val trajId = update.trajectory_id.takeIf { it.isNotBlank() }
         val status = update.status
+        if (convId != null && conversationId.isNotBlank() && convId != conversationId) return
+        val stepsUpdate = update.main_trajectory_update?.steps_update
+        val effectiveSteps = stepsUpdate?.steps ?: emptyList()
+        val effectiveIndices = stepsUpdate?.indices?.takeIf { it.isNotEmpty() } ?: effectiveSteps.indices.toList()
+        val totalLength = stepsUpdate?.total_length ?: effectiveSteps.size
+        val fullReplay = effectiveSteps.isNotEmpty() && effectiveSteps.size == totalLength &&
+            effectiveIndices.size == totalLength && effectiveIndices.indices.all { effectiveIndices[it] == it }
+        // Rehydrating an old cloud chat can replay its pre-send snapshot after the
+        // tagged echo. Discard the old status and counts along with that page.
+        if (!cloudPrompt && trajId != null && trajectoryId.isNotEmpty() && trajectoryId != trajId) latestEcho = null
+        latestEcho?.let { echo ->
+            if ((initialPage || fullReplay || cloudPrompt) && stepsUpdate != null && totalLength <= echo.stepIndex) return
+            if (cloudPrompt) {
+                // The restoring VM can replay a different turn at the very same
+                // index. A confirmed prompt is replaced only by an explicit rewind.
+                val at = effectiveIndices.indexOf(echo.stepIndex)
+                if (at >= 0) {
+                    val input = effectiveSteps.getOrNull(at)?.user_input ?: return
+                    val same = input.client_message_id == echo.clientMessageId ||
+                        CLIENT_MSG_TAG_PREFIX + echo.clientMessageId in input.tags
+                    if (!same && (input.client_message_id.isNotBlank() ||
+                            input.tags.any { it.startsWith(CLIENT_MSG_TAG_PREFIX) } ||
+                            visiblePrompt(extractUserText(input)) != visiblePrompt(echo.text))) return
+                }
+            }
+        }
 
         if (!convId.isNullOrBlank()) conversationId = convId
         if (!trajId.isNullOrBlank()) trajectoryId = trajId
@@ -507,20 +595,24 @@ abstract class TrajectoryProcessor(
 
         update.pending_agent_messages_update?.let { applyPendingMessagesUpdate(it) }
 
-        val stepsUpdate = update.main_trajectory_update?.steps_update
-
-        val effectiveSteps = stepsUpdate?.steps ?: emptyList()
-        val effectiveIndices = stepsUpdate?.indices?.takeIf { it.isNotEmpty() } ?: effectiveSteps.indices.toList()
-        val totalLength = stepsUpdate?.total_length ?: effectiveSteps.size
-        if (stepsUpdate != null) totalStepsLength = totalLength
+        if (stepsUpdate != null) {
+            totalStepsLength = totalLength
+            val end = if (effectiveSteps.isEmpty()) 0 else (effectiveIndices.maxOrNull() ?: -1) + 1
+            receivedStepsLength = if (initialPage) end else maxOf(end, minOf(receivedStepsLength, totalLength))
+        }
         for (s in effectiveSteps) {
-            s.user_input?.tags?.forEach { if (it.startsWith(CLIENT_MSG_TAG_PREFIX)) seenClientTags.add(it) }
+            s.user_input?.let { input ->
+                input.tags.forEach { if (it.startsWith(CLIENT_MSG_TAG_PREFIX)) seenClientTags.add(it) }
+                if (input.client_message_id.isNotBlank()) seenClientTags.add(CLIENT_MSG_TAG_PREFIX + input.client_message_id)
+            }
         }
 
         update.context_window_usage?.let { contextUsage = it }
 
         if (effectiveSteps.isNotEmpty()) {
-            val isInitialFullSync = initialPage || (effectiveIndices.firstOrNull() == 0) || (completedTurns.isEmpty() && activeStepsMap.isEmpty())
+            // Live deltas can include the first prompt. Only a complete replay
+            // can replace the transcript. Paged snapshots are explicit.
+            val isInitialFullSync = initialPage || fullReplay || (completedTurns.isEmpty() && activeStepsMap.isEmpty())
             effectiveSteps.forEachIndexed { i, st ->
                 val idx = effectiveIndices.getOrNull(i) ?: return@forEachIndexed
                 val done = st.status == CortexStepStatus.CORTEX_STEP_STATUS_DONE
@@ -531,9 +623,10 @@ abstract class TrajectoryProcessor(
             }
             if (isInitialFullSync) {
                 ingestInitialFullSync(effectiveIndices, effectiveSteps, daemonRunning)
-            } else {
+            } else if (!anchorTail(effectiveIndices, effectiveSteps, totalLength, daemonRunning)) {
                 ingestIncrementalDeltas(effectiveIndices, effectiveSteps, totalLength)
             }
+            if (pendingUserTurn != null && effectiveSteps.any { it.user_input != null }) reconcilePrompt()
         }
 
         val frameLastStepError = update.main_trajectory_update?.last_step_error.realError()
@@ -600,10 +693,6 @@ abstract class TrajectoryProcessor(
 
         isRunning = daemonRunning
 
-        if (daemonIdle && effectiveSteps.isNotEmpty()) {
-            pendingUserTurn = null
-        }
-
         val hasPendingInteraction = activeStepsMap.any { (stepIdx, step) ->
             val isAskChoice = step.metadata?.tool_call?.name == "ask_question" ||
                     step.generic?.args?.any { it.key == "ask_question" } == true ||
@@ -647,6 +736,42 @@ abstract class TrajectoryProcessor(
 
     }
 
+    private fun reconcilePrompt() {
+        val pending = pendingUserTurn ?: return
+        val id = pending.clientMessageId ?: return
+        val from = pendingFrom
+        val exact = completedTurns.indexOfFirst { it is ChatTurn.User && it.clientMessageId == id }
+        val index = if (exact >= 0) exact else {
+            if (from == null) return
+            // Without wire identity never consume a historical prompt just because
+            // it has the same text. Two possible new matches are ambiguous too.
+            completedTurns.indices.singleOrNull { i ->
+                val row = completedTurns[i] as? ChatTurn.User ?: return@singleOrNull false
+                row.stepIndex >= from && row.clientMessageId == null && !row.viaVoice &&
+                    visiblePrompt(row.text) == visiblePrompt(pending.text) &&
+                    row.attachments.size == pending.attachments.size && row.attachments.indices.all { j ->
+                        val a = row.attachments[j]
+                        val b = pending.attachments[j]
+                        a.name == b.name && a.isImage == b.isImage && a.isAudio == b.isAudio &&
+                            (a.size == 0L || b.size == 0L || a.size == b.size)
+                    }
+            } ?: return
+        }
+        val echoed = completedTurns[index] as ChatTurn.User
+        // A partial echo can carry the tag before it carries the text or media.
+        val confirmed = echoed.copy(
+            clientMessageId = id,
+            text = if (cloudPrompt) pending.text else echoed.text.ifBlank { pending.text },
+            attachments = echoed.attachments.ifEmpty { pending.attachments }
+        )
+        completedTurns[index] = confirmed
+        latestEcho = confirmed
+        seenClientTags.add(CLIENT_MSG_TAG_PREFIX + id)
+        pendingUserTurn = null
+        pendingFrom = null
+        waitingForPrompt = false
+    }
+
     /**
      * Directly parses an array of Steps (e.g. for offline export or trajectory inspections)
      * and returns the resulting list of ChatMessages.
@@ -672,35 +797,35 @@ abstract class TrajectoryProcessor(
         // rows changed keys, and the list could not keep its place). A page without any prompt (one reply longer than
         // the page) keeps all of it. A history from the first step (export, Jarvis, a whole chat) is never cut.
         hiddenBelow = 0
+        unanchoredTail = null
         var indices = pageIndices
         var steps = pageSteps
         if ((pageIndices.firstOrNull() ?: 0) > 0) {
             val firstPrompt = pageSteps.indexOfFirst { it.type == CortexStepType.CORTEX_STEP_TYPE_USER_INPUT || it.user_input != null }
+            if (firstPrompt < 0 && pageIndices.size == pageSteps.size) {
+                unanchoredTail = pageIndices.zip(pageSteps).toMap(sortedMapOf())
+            }
             if (firstPrompt > 0 && pageIndices.size == pageSteps.size) {
                 hiddenBelow = pageIndices[firstPrompt]
                 indices = pageIndices.drop(firstPrompt)
                 steps = pageSteps.drop(firstPrompt)
             }
         }
-        val savedPending = pendingUserTurn
         completedTurns.clear()
         savedUsage.clear()
         stepBlocksCache = java.util.IdentityHashMap()
         activeStepsMap.clear()
         activeTurnStartStep = 0
-        pendingUserTurn = null
 
         var currentTurnBlocks = mutableListOf<TurnBlock>()
         var currentTurnSteps = mutableListOf<Step>()
         var lastUserStepArrayIndex = -1
-        var hasUserInputStep = false
 
         for (i in steps.indices) {
             val stepIndex = indices.getOrNull(i) ?: i
             val step = steps[i]
 
             if (step.type == CortexStepType.CORTEX_STEP_TYPE_USER_INPUT || step.user_input != null) {
-                hasUserInputStep = true
                 if (currentTurnBlocks.isNotEmpty()) {
                     val prevUserStepIdx = if (lastUserStepArrayIndex >= 0) (indices.getOrNull(lastUserStepArrayIndex) ?: lastUserStepArrayIndex) else -1
                     val turnId = "${conversationId}_${prevUserStepIdx + 1}"
@@ -717,10 +842,6 @@ abstract class TrajectoryProcessor(
                 currentTurnSteps.add(step)
                 extractStepBlocks(step, stepIndex, isStreaming = false, blocks = currentTurnBlocks)
             }
-        }
-
-        if (!hasUserInputStep && savedPending != null) {
-            pendingUserTurn = savedPending
         }
 
         val hasActiveWork = cascadeRunning || currentTurnBlocks.any {
@@ -743,6 +864,33 @@ abstract class TrajectoryProcessor(
         }
     }
 
+    /** An earlier prompt in a sparse delta belongs before the cached reply. Rebuild once,
+     * in step order, including edits received while the prompt was missing. */
+    private fun anchorTail(indices: List<Int>, steps: List<Step>, total: Int, running: Boolean): Boolean {
+        val tail = unanchoredTail ?: return false
+        if (steps.size != indices.size) return false
+        val end = tail.lastKey()
+        val prompt = steps.indices.filter { i ->
+            steps[i].type == CortexStepType.CORTEX_STEP_TYPE_USER_INPUT || steps[i].user_input != null
+        }.minOfOrNull { indices[it] }
+        if (prompt != null && prompt > end) {
+            // A genuinely new turn. Keep the previous partial reply as it was.
+            unanchoredTail = null
+            return false
+        }
+        if (total > 0 && total <= end) {
+            tail.keys.removeAll { it >= total }
+            if (tail.isEmpty()) {
+                unanchoredTail = null
+                return false
+            }
+        }
+        indices.forEachIndexed { i, index -> tail[index] = steps[i] }
+        if (prompt == null) return false
+        ingestInitialFullSync(tail.keys.toList(), tail.values.toList(), running)
+        return true
+    }
+
     /**
      * Ingests live incremental deltas (Chunks 1..N).
      * Touches activeStepsMap; a completed turn only gets the late change of one of its own steps (updateEarlierTurnStep).
@@ -759,9 +907,15 @@ abstract class TrajectoryProcessor(
             val step = steps[i]
 
             if (step.type == CortexStepType.CORTEX_STEP_TYPE_USER_INPUT || step.user_input != null) {
+                // A replayed prompt is an edit to its own row, not the start
+                // of a new reply. Keep the active turn, its id and its usage.
+                if (stepIndex < activeTurnStartStep) {
+                    val existing = completedTurns.indexOfFirst { it is ChatTurn.User && it.stepIndex == stepIndex }
+                    if (existing >= 0) completedTurns[existing] = userTurnOf(step, stepIndex)
+                    continue
+                }
                 finalizeActiveTurn()
                 savedUsage.clear()
-                pendingUserTurn = null
 
                 val userTurn = userTurnOf(step, stepIndex)
                 val existingIdx = completedTurns.indexOfFirst { it is ChatTurn.User && it.stepIndex == stepIndex }
@@ -866,11 +1020,12 @@ abstract class TrajectoryProcessor(
         val usage = m?.model_usage?.takeIf {
             step.type == CortexStepType.CORTEX_STEP_TYPE_PLANNER_RESPONSE && step.status == CortexStepStatus.CORTEX_STEP_STATUS_DONE
         }
+        val start = parseTimestampToMillis(m?.created_at ?: m?.started_at)
         return UsagePart(
-            parseTimestampToMillis(m?.created_at ?: m?.started_at),
+            start,
             parseTimestampToMillis(m?.completed_at ?: m?.finished_generating_at),
             usage?.let { ApiCallUsage(it.input_tokens.toInt(), it.output_tokens.toInt(), it.cache_read_tokens.toInt(),
-                it.cache_write_tokens.toInt(), it.response_id.takeIf(String::isNotBlank)) },
+                it.cache_write_tokens.toInt(), it.response_id.takeIf(String::isNotBlank), atMs = start) },
             usage?.thinking_output_tokens?.toInt() ?: 0
         )
     }
@@ -888,7 +1043,7 @@ abstract class TrajectoryProcessor(
         if (output == 0 && prompt == 0 && cached == 0 && duration == 0L) return null
         return TokenUsage(promptTokens = prompt, outputTokens = output, cachedTokens = cached,
             totalTokens = prompt + output, durationMs = duration, reasoningTokens = parts.sumOf { it.thinking },
-            apiCalls = if (calls.size > 1) calls else emptyList())
+            apiCalls = calls)
     }
 
     private fun activeUsage(): TokenUsage? {
@@ -983,18 +1138,23 @@ abstract class TrajectoryProcessor(
     }
 
     private fun buildTurns(): List<ChatTurn> {
-        val baseTurns = if (pendingUserTurn != null && completedTurns.none { it is ChatTurn.User && it.stepIndex == pendingUserTurn!!.stepIndex }) {
-            completedTurns + pendingUserTurn!!
-        } else {
-            completedTurns.toList()
-        }
+        val server = serverTurns()
+        val pending = pendingUserTurn ?: return server
+        // A running or idle history page belongs to the previous reply until it
+        // actually includes this prompt. Never reparent its blocks under our row.
+        if (!waitingForPrompt) return server + pending
+        return server + pending + ChatTurn.Assistant(
+            turnId = "pending_${pending.clientMessageId}", blocks = emptyList(), isStreaming = true
+        )
+    }
 
-        val nextAssistantStartStep = if (pendingUserTurn != null) activeTurnStartStep + 1 else activeTurnStartStep
-        val turnId = "${conversationId}_$nextAssistantStartStep"
+    private fun serverTurns(): List<ChatTurn> {
+        val baseTurns = completedTurns.toList()
+        val turnId = "${conversationId}_$activeTurnStartStep"
         val existingAssistantIdx = baseTurns.indexOfLast { it is ChatTurn.Assistant && it.turnId == turnId }
 
         if (activeStepsMap.isEmpty()) {
-            if ((isRunning || pendingUserTurn != null) && !isWaitingInteraction) {
+            if (isRunning && pendingUserTurn == null && !isWaitingInteraction) {
                 if (existingAssistantIdx >= 0) {
                     val existingTurn = baseTurns[existingAssistantIdx] as ChatTurn.Assistant
                     val updatedTurn = existingTurn.copy(isStreaming = true)
@@ -1094,7 +1254,7 @@ abstract class TrajectoryProcessor(
         for (turn in currentTurns) {
             when (turn) {
                 is ChatTurn.User -> {
-                    val uId = "user_${convId}_${turn.stepIndex}"
+                    val uId = if (turn.stepIndex < 0) "local_${turn.clientMessageId}" else "user_${convId}_${turn.stepIndex}"
                     if (seenMsgIds.contains(uId)) {
                         continue
                     }
@@ -1106,12 +1266,13 @@ abstract class TrajectoryProcessor(
                         role = MessageRole.USER,
                         content = turn.text,
                         attachments = turn.attachments,
-                        stepIndex = turn.stepIndex,
+                        stepIndex = turn.stepIndex.takeIf { it >= 0 },
                         createdAt = turn.createdAt ?: firstSeenAt.getOrPut(turn.stepIndex) { System.currentTimeMillis() },
                         rawContent = turn.rawText,
                         viaVoice = turn.viaVoice,
                         voiceLine = turn.voiceLine,
-                        checkpointKey = turn.clientMessageId
+                        checkpointKey = turn.clientMessageId,
+                        clientMessageId = turn.clientMessageId
                     )
                     nextMessages[turn] = msg
                     messages.add(msg)
@@ -1134,7 +1295,7 @@ abstract class TrajectoryProcessor(
                             if (block is TurnBlock.Checkpoint) {
                                 if (part.isNotEmpty()) messages.add(assistantMessage(convId, partId, turn, part, streaming = false, withUsage = false))
                                 part = mutableListOf()
-                                messages.add(checkpointMessage(convId, block))
+                                if (block.summary.isNotBlank()) messages.add(checkpointMessage(convId, block))
                                 partId = "${aId}_after_${block.stepIndex}"
                             } else {
                                 part.add(block)
@@ -1590,11 +1751,6 @@ abstract class TrajectoryProcessor(
     }
 
     /** Bookkeeping steps of the agent: never a card ("Ran unknown tool" before). */
-    private fun isInternalStep(step: Step): Boolean =
-        step.type in INTERNAL_STEP_TYPES || step.ephemeral_message != null || step.finish != null ||
-            step.suggested_responses != null || step.plan_input != null ||
-            step.generic?.result?.step_render_info?.hidden == true
-
     /** The hub's own title of a step: "Killed task · Start background HTTP server on port 8123". */
     private fun renderTitle(info: exa.language_server_pb.StepRenderInfo?): String? {
         info ?: return null
@@ -2235,13 +2391,27 @@ abstract class TrajectoryProcessor(
         val userText = extractUserText(step.user_input)
         val tags = step.user_input?.tags.orEmpty()
         val clientMessageId = tags.firstOrNull { it.startsWith(CLIENT_MSG_TAG_PREFIX) }?.removePrefix(CLIENT_MSG_TAG_PREFIX)?.takeIf { it.isNotBlank() }
+            ?: step.user_input?.client_message_id?.takeIf { it.isNotBlank() }
         val createdAt = parseTimestampToMillis(step.metadata?.created_at)?.takeIf { it > 0 }
         val voice = VoiceTurn.parse(userText, tags)
         // files sent by path are listed in the message's hidden text: shown as cards (the text keeps the list, hidden
         // on screen, so editing the message brings the files back)
         val attachments = extractUserAttachments(step.user_input, stepIndex) +
             attachedFiles(userText, "att_$stepIndex")
-        if (voice == null) return ChatTurn.User(stepIndex = stepIndex, text = userText, attachments = attachments, createdAt = createdAt, clientMessageId = clientMessageId)
+        if (voice == null) {
+            val echoed = latestEcho?.takeIf { old ->
+                old.stepIndex == stepIndex && (old.clientMessageId == clientMessageId ||
+                    (clientMessageId == null && (userText == old.text ||
+                        cloudPrompt && visiblePrompt(userText) == visiblePrompt(old.text))))
+            }
+            return ChatTurn.User(
+                stepIndex = stepIndex,
+                text = if (cloudPrompt && echoed != null) echoed.text else userText.ifBlank { echoed?.text.orEmpty() },
+                attachments = attachments.ifEmpty { echoed?.attachments.orEmpty() },
+                createdAt = createdAt ?: echoed?.createdAt,
+                clientMessageId = clientMessageId ?: echoed?.clientMessageId
+            )
+        }
         return ChatTurn.User(
             stepIndex = stepIndex,
             text = voice.spoken.ifBlank { "Voice request" },

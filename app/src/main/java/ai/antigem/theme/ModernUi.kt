@@ -37,12 +37,16 @@ internal object ModernUi {
             .apply()
     }
 
+    /** Enhanced menu expansion only. Basic menu transitions follow the system animation scale. */
     var menuMotion by mutableStateOf(false)
         private set
     val motionSupported get() = shadersAvailable()
 
     fun useBlurPercent(percent: Int) {
-        blurPercent = percent.coerceIn(0, GlassStrength.STRONG.percent)
+        // The zero endpoint is the same as switching glass off. Keep a usable
+        // non-zero strength for the next time the user turns it on.
+        if (percent <= 0) return useEffects(false)
+        blurPercent = percent.coerceAtMost(GlassStrength.STRONG.percent)
         prefs.edit().putString("glass_strength", blurPercent.toString()).apply()
     }
 
@@ -51,14 +55,43 @@ internal object ModernUi {
         prefs.edit().putBoolean("menu_motion", value).apply()
     }
 
-    enum class Marker { MONO, COLOR, NAME, HIDDEN }
+    data class SessionDetails(
+        val icons: Boolean = false,
+        val colorIcons: Boolean = false,
+        val names: Boolean = false,
+        val projects: Boolean = false,
+        val times: Boolean = false
+    )
 
     private lateinit var prefs: SharedPreferences
     var effects by mutableStateOf(false)
         private set
-    var marker by mutableStateOf(Marker.HIDDEN)
+    var translucentHeader by mutableStateOf(true)
+        private set
+    var translucentComposer by mutableStateOf(true)
+        private set
+
+    fun setHeaderTransparency(value: Boolean) {
+        translucentHeader = value
+        prefs.edit().putBoolean("chat_translucent_header", value).apply()
+    }
+
+    fun setComposerTransparency(value: Boolean) {
+        translucentComposer = value
+        prefs.edit().putBoolean("chat_translucent_composer", value).apply()
+    }
+
+    var details by mutableStateOf(SessionDetails())
+        private set
+    var filterRow by mutableStateOf(false)
+        private set
+    var filterRowColors by mutableStateOf(false)
+        private set
+    var controlChips by mutableStateOf(false)
         private set
     var monochromeFilters by mutableStateOf(false)
+        private set
+    var monochromePicker by mutableStateOf(true)
         private set
     var compact by mutableStateOf(true)
         private set
@@ -76,6 +109,12 @@ internal object ModernUi {
             initial
         }
         blurPercent = readBlurPercent(prefs.getString("glass_strength", null))
+        if (blurPercent == 0) {
+            useEffects(false)
+            useBlurPercent(GlassStrength.STANDARD.percent)
+        }
+        translucentHeader = prefs.getBoolean("chat_translucent_header", true)
+        translucentComposer = prefs.getBoolean("chat_translucent_composer", true)
         // The legacy LIQUID migration above authorizes standard blur only.
         liquidEnabled = effects && prefs.getBoolean("liquid_glass", false)
         val defaults = LiquidGlass()
@@ -86,8 +125,19 @@ internal object ModernUi {
         )
         menuMotion = prefs.getBoolean("menu_motion", Build.VERSION.SDK_INT >= 35 && !economical && motionSupported)
         val savedMarker = prefs.getString("chat_agent_marker", null)
-        marker = Marker.entries.firstOrNull { it.name == savedMarker } ?: Marker.HIDDEN
+        // Preserve the chosen identity, never infer a request for project names or timestamps.
+        details = SessionDetails(
+            icons = prefs.getBoolean("history_icons", savedMarker == "MONO" || savedMarker == "COLOR"),
+            colorIcons = prefs.getBoolean("history_color_icons", savedMarker == "COLOR"),
+            names = prefs.getBoolean("history_names", savedMarker == "NAME"),
+            projects = prefs.getBoolean("history_projects", false),
+            times = prefs.getBoolean("history_times", false)
+        )
+        filterRow = prefs.getBoolean("history_filter_row", false)
+        filterRowColors = prefs.getBoolean("history_filter_row_colors", false)
+        controlChips = prefs.getBoolean("chat_control_chips", false)
         monochromeFilters = prefs.getBoolean("chat_monochrome_filters", false)
+        monochromePicker = prefs.getBoolean("chat_monochrome_picker", true)
         compact = prefs.getBoolean("chat_compact_agents", true)
     }
 
@@ -113,17 +163,40 @@ internal object ModernUi {
         blurPercent = blurPercent,
         menuMotion = menuMotion,
         motionSupported = motionSupported,
+        basicMenuMotion = true,
         liquid = if (effects && available && liquidEnabled) liquid else null,
     )
 
-    fun chooseMarker(value: Marker) {
-        marker = value
-        prefs.edit().putString("chat_agent_marker", value.name).apply()
+    fun showDetails(value: SessionDetails) {
+        details = value
+        prefs.edit().putBoolean("history_icons", value.icons).putBoolean("history_color_icons", value.colorIcons)
+            .putBoolean("history_names", value.names)
+            .putBoolean("history_projects", value.projects).putBoolean("history_times", value.times).apply()
+    }
+
+    fun showFilterRow(value: Boolean) {
+        filterRow = value
+        prefs.edit().putBoolean("history_filter_row", value).apply()
+    }
+
+    fun useFilterRowColors(value: Boolean) {
+        filterRowColors = value
+        prefs.edit().putBoolean("history_filter_row_colors", value).apply()
+    }
+
+    fun showControlChips(value: Boolean) {
+        controlChips = value
+        prefs.edit().putBoolean("chat_control_chips", value).apply()
     }
 
     fun useMonochromeFilters(value: Boolean) {
         monochromeFilters = value
         prefs.edit().putBoolean("chat_monochrome_filters", value).apply()
+    }
+
+    fun useMonochromePicker(value: Boolean) {
+        monochromePicker = value
+        prefs.edit().putBoolean("chat_monochrome_picker", value).apply()
     }
 
     fun useCompactPicker(value: Boolean) {

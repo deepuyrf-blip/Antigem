@@ -11,6 +11,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -91,26 +96,36 @@ internal fun chatWallpaperMinimumFade(): Float {
     }
 }
 
+@Composable
+internal fun hasChatWallpaper(): Boolean =
+    ChatWallpaper.scene(LocalChatScheme.current.theme.dark) != null ||
+        (ChatWallpaper.selection == ChatWallpaper.PICTURE && ChatWallpaper.userImage != null)
+
 /** The list and blank state record this before their content, so glass samples both.
  * Record the scene once at window height. The keyboard crops it without moving the horizon.
  * The Settings sample scales the same drawing into a smaller layer. */
 @Composable
-internal fun Modifier.chatWallpaper(previewFade: Float? = null): Modifier {
+internal fun Modifier.chatWallpaper(
+    previewFade: Float? = null,
+    capture: Modifier = Modifier,
+    header: Dp = 0.dp,
+    footer: Dp = 0.dp
+): Modifier {
     val scheme = LocalChatScheme.current
     val base = scheme.material.surface
     val scene = ChatWallpaper.scene(scheme.theme.dark)
     val picture = if (ChatWallpaper.selection == ChatWallpaper.PICTURE) ChatWallpaper.userImage else null
     val image = picture?.let { if (ChatWallpaper.soften) it.soft else it.sharp ?: it.soft }
-    if (scene == null && image == null) return if (previewFade != null) background(base) else this
+    if (scene == null && image == null) return if (previewFade != null) background(base) else then(capture)
     val fade = max(chatWallpaperMinimumFade(), previewFade ?: if (image == null) ChatWallpaper.artFade else ChatWallpaper.fade)
     val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
     val preview = previewFade != null
-    val drawing = remember(scene, image, window, preview) {
+    val layer = rememberGraphicsLayer()
+    val drawing = remember(layer, scene, image, window, preview) {
         val art = scene?.let { artOf(it.id) }
         val sky = scene?.let { Color(it.colors.getValue("background").toInt()) }
         Modifier.drawWithCache {
             if (size.width < 1f || size.height < 1f) return@drawWithCache onDrawBehind {}
-            val layer = obtainGraphicsLayer()
             layer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
             val height = if (preview) size.height.toInt() else maxOf(window.height, size.height.toInt())
             layer.record(size = IntSize(size.width.toInt(), height)) {
@@ -134,7 +149,44 @@ internal fun Modifier.chatWallpaper(previewFade: Float? = null): Modifier {
             }
         }
     }
-    return then(drawing).background(base.copy(alpha = fade))
+    val wash = base.copy(alpha = fade)
+    // Fade only the feed. Reuse the exact wallpaper (including its crop and wash)
+    // underneath both bands, before any blur capture, so sharp text cannot bleed
+    // through the controls and the art stays visible all the way to the bottom.
+    val cover = if (header <= 0.dp && footer <= 0.dp) Modifier else remember(layer, base, wash, header, footer) {
+        Modifier.drawWithCache {
+            val head = header.toPx().coerceIn(0f, size.height)
+            val foot = (size.height - footer.toPx()).coerceIn(head, size.height)
+            val edge = minOf(12.dp.toPx(), (foot - head) / 2)
+            val paint = Paint()
+            fun DrawScope.paper() {
+                drawRect(base)
+                drawLayer(layer)
+                drawRect(wash)
+            }
+            fun DrawScope.blend(top: Float, bottom: Float, mask: Brush) {
+                clipRect(top = top, bottom = bottom) {
+                    drawContext.canvas.saveLayer(Rect(0f, top, size.width, bottom), paint)
+                    try {
+                        paper()
+                        drawRect(mask, blendMode = BlendMode.DstIn)
+                    } finally { drawContext.canvas.restore() }
+                }
+            }
+            val upper = if (head > 0 && edge > 0) Brush.verticalGradient(
+                listOf(Color.Black, Color.Transparent), startY = head, endY = head + edge) else null
+            val lower = if (foot < size.height && edge > 0) Brush.verticalGradient(
+                listOf(Color.Transparent, Color.Black), startY = foot - edge, endY = foot) else null
+            onDrawWithContent {
+                drawContent()
+                if (head > 0) clipRect(bottom = head) { paper() }
+                if (upper != null) blend(head, head + edge, upper)
+                if (lower != null) blend(foot - edge, foot, lower)
+                if (foot < size.height) clipRect(top = foot) { paper() }
+            }
+        }
+    }
+    return then(capture).then(cover).then(drawing).background(wash)
 }
 
 /**

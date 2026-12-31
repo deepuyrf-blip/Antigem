@@ -408,8 +408,8 @@ class DshChatBackend(
     suspend fun uninstallInfo(): Result<ai.antigem.ui.agents.AgentUninstallInfo> = client.uninstallInfo()
 
     /** Installs ([action] "install"), updates ("update") or removes ("remove" / "uninstall") dsh on the server and follows the log. */
-    fun startCliJob(action: String, deleteData: Boolean = false) {
-        backendScope.launch {
+    fun startCliJob(action: String, deleteData: Boolean = false): kotlinx.coroutines.Job {
+        return backendScope.launch {
             client.startCliJob(action, deleteData)
                 .onSuccess { job ->
                     _cliJob.value = job
@@ -948,12 +948,15 @@ class DshChatBackend(
         if (conv.agent != AgentKind.DSH) return
         val st = _state.value
         if (st.isBlocking) {
+            store.sendingClientId?.let(store.onSendCancelled)
             _toasts.tryEmit(L.agent.dshChatBackend.notAvailableState(st.label))
             return
         }
         if (delivery == null) store.attachments.value = emptyList()
         val text = content.trim()
         val command = commandOf(text)
+        val start = store.sending
+        if (command != null && start != null) store.onSendQueued(start.id)
         if (command != null && _status.value?.running != true) _toasts.tryEmit(L.agent.dshChatBackend.startingFirst)
         val title = if (command == null && (conv.title == "New Chat" || conv.title.isBlank())) {
             val first = ai.antigem.data.remote.PromptExpansion.collapse(text.ifBlank { L.agent.dshChatBackend.attachment }).lines().firstOrNull { it.isNotBlank() } ?: L.agent.dshChatBackend.chat
@@ -976,12 +979,13 @@ class DshChatBackend(
                 return@launch
             }
             if (command == null && transcript.isTurnActive) {
+                if (start != null) store.onSendQueued(start.id)
                 val q = Queued("q_" + UUID.randomUUID(), text, atts)
                 queues.getOrPut(conv.id) { mutableListOf() }.add(q)
                 publishQueue()
                 return@launch
             }
-            send(updated, text, atts, command, delivery)
+            send(updated, text, atts, command, delivery, start.takeIf { command == null })
         }
     }
 
@@ -993,9 +997,10 @@ class DshChatBackend(
     }
 
     /** Sends a prompt (or a dsh command) to chat [conv] now (on [worker]). */
-    private suspend fun send(conv: Conversation, text: String, atts: List<ChatAttachment>, command: String?, delivery: QueueDelivery? = null) {
+    private suspend fun send(conv: Conversation, text: String, atts: List<ChatAttachment>, command: String?,
+        delivery: QueueDelivery? = null, start: ai.antigem.data.agent.ComposerStart? = null) {
         val id = conv.id
-        val clientId = "agm_" + UUID.randomUUID()
+        val clientId = start?.id ?: ("agm_" + UUID.randomUUID())
         // every picture that goes to the model shows at once (a file by path too, when it carries its shrunk copy)
         val images = atts.filter { it.isImage && (!it.base64.isNullOrBlank() || !it.localUri.isNullOrBlank()) }
         // dsh is not running: the bridge starts it for this message (10–30 s), which the chat says
@@ -1007,6 +1012,7 @@ class DshChatBackend(
             emitNow()
         }
         if (!ensureCreated(conv)) {
+            if (start != null) store.onSendCancelled(clientId)
             delivery?.rejected()
             if (coldStart) { serverStarting = false; startLineUntil = 0L }
             if (command == null) fail(clientId, L.agent.dshChatBackend.couldNotStartTheDeepseekHarness, null)
@@ -1049,6 +1055,17 @@ class DshChatBackend(
             return
         }
         val compacting = isCompact(command) && attachedId == id
+        if (start != null && !start.beginWrite()) {
+            running.remove(id)
+            publishConversations()
+            if (attachedId == id) {
+                transcript.removeLocalPrompt(clientId)
+                if (coldStart) serverStarted()
+                emitNow()
+            }
+            store.onSendCancelled(clientId)
+            return
+        }
         if (compacting) {
             transcript.compactPending = true
             emitNow()
@@ -1236,12 +1253,36 @@ class DshChatBackend(
         }
     }
 
-    /** Newest page first. Discard each transcript once memory has extracted its text. */
-    internal suspend fun memoryPages(id: String, tailOnly: Boolean, consume: (List<ChatMessage>) -> Boolean) {
+    /** Detached, preview-only read. No shared transcript, selection or loadOlder state. */
+    internal suspend fun previewPage(id: String, cursor: String?, detail: String?): Pair<List<ChatMessage>, String?> {
+        val before = cursor?.toLong() ?: -1L
+        val page = client.transcript(id, tail = 6, beforeSeq = before, maxBytes = PAGE_BYTES,
+            previews = true, memory = true).getOrThrow()
+        val transcript = DshTranscript(id)
+        transcript.loadHistory(page, active = false)
+        if (detail != null) {
+            val seq = checkNotNull(transcript.resultSeqOf(detail))
+            transcript.replaceEvent(client.boundedEvent(id, seq))
+        }
+        val next = page.first_seq.takeIf { page.has_more && it >= 0 && (before < 0 || it < before) }
+        return transcript.toChatMessages(id, emptySet(), null) to next?.toString()
+    }
+
+    /** Exports need full tool results. Only memory sync may request previews or skip tool events. */
+    internal suspend fun exportPages(id: String, emit: (List<ChatMessage>) -> Unit) {
+        readPages(id, tailOnly = false, forMemory = false) { emit(it); false }
+    }
+
+    internal suspend fun memoryPages(id: String, tailOnly: Boolean, consume: (List<ChatMessage>) -> Boolean) =
+        readPages(id, tailOnly, forMemory = true, consume = consume)
+
+    private suspend fun readPages(
+        id: String, tailOnly: Boolean, forMemory: Boolean, consume: (List<ChatMessage>) -> Boolean
+    ) {
         var before = -1L
         while (true) {
             val page = client.transcript(id, tail = if (tailOnly) 6 else 64, beforeSeq = before,
-                maxBytes = if (tailOnly) PAGE_BYTES else 4_000_000, previews = true, memory = true).getOrThrow()
+                maxBytes = if (tailOnly) PAGE_BYTES else 4_000_000, previews = forMemory, memory = forMemory).getOrThrow()
             val t = DshTranscript(id)
             t.loadHistory(page, active = false)
             if (consume(t.toChatMessages(id, emptySet(), null))) return
@@ -1251,7 +1292,7 @@ class DshChatBackend(
         }
     }
 
-    /** Messages of a chat that is not open (export / share from the sidebar, Jarvis, memory). */
+    /** Messages for sharing and other list readers. File exports use [exportPages]. */
     suspend fun loadMessages(id: String): List<ChatMessage> {
         val page = client.transcript(id).getOrNull() ?: return emptyList()
         val t = DshTranscript(id)

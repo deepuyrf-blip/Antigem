@@ -72,7 +72,7 @@ object MiniApps {
     const val DOMAIN = "antigem.invalid"
     private val ID_RE = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
-    val KNOWN_PERMISSIONS = listOf("network", "localhost", "storage", "notifications", "background", "clipboard", "camera", "microphone")
+    val KNOWN_PERMISSIONS = listOf("network", "localhost", "storage", "notifications", "background", "clipboard", "camera", "microphone", "chat.draft", "chat.ask")
 
     fun home(context: Context): File = LocalEnvironmentManager.getHomeDir(context)
     fun appsDir(context: Context) = File(home(context), "mini-apps")
@@ -145,6 +145,10 @@ object MiniApps {
 
     /** Developer mode (Mini Apps → </>): development apps run, with the developer tools. On by default in the beta. */
     fun devMode(context: Context) = context.getSharedPreferences("mini_apps", Context.MODE_PRIVATE).getBoolean("dev_mode", true)
+
+    const val FLOATING_MENU = "floating_developer_menu"
+    fun floatingMenu(context: Context) =
+        context.getSharedPreferences("mini_apps", Context.MODE_PRIVATE).getBoolean(FLOATING_MENU, false)
 
     fun find(context: Context, id: String): MiniApp? {
         val app = cached.firstOrNull { it.id == id } ?: scan(context).firstOrNull { it.id == id } ?: return null

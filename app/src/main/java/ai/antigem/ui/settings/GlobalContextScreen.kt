@@ -1,6 +1,15 @@
 package ai.antigem.ui.settings
 
+import ai.antigem.ui.settings.components.SettingsDialogText
+import ai.antigem.ui.settings.components.SettingsDisclosure
+import ai.antigem.ui.settings.components.SettingsActions
 import ai.antigem.ui.settings.components.settingsScroll
+import ai.antigem.ui.settings.search.searchTarget
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,10 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,8 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import ai.antigem.data.context.GlobalContext
 import ai.antigem.ui.components.bouncyVerticalScroll
-import ai.antigem.ui.components.mergedIntoRow
-import ai.antigem.ui.components.toggleRowSemantics
+import ai.antigem.ui.settings.components.settingsToggle
 import ai.antigem.i18n.L
 import ai.antigem.ui.settings.search.searchableSetting
 import androidx.compose.ui.semantics.contentDescription
@@ -50,7 +55,6 @@ fun GlobalContextScreen() {
     var showBuiltIn by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<GlobalContext.Entry?>(null) }
     val place = GlobalContext.runPlace
-    val builtIn = remember(place) { GlobalContext.builtInText() }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp)) {
@@ -60,7 +64,7 @@ fun GlobalContextScreen() {
             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.searchableSetting(
                 SettingsSection.GLOBAL_CONTEXT, L.settings.alpha.preview, keywords = "prompt first every message"
             )) { Text(L.settings.alpha.preview) }
-            if (expanded) {
+            SettingsDisclosure(expanded, spacing = 8.dp) {
                 if (ai.antigem.data.context.PromptVariables.config.collectAsState().value.enabled) {
                     Text(L.settings.contextVariables.previewHint, style = MaterialTheme.typography.bodySmall, color = muted)
                 }
@@ -84,7 +88,7 @@ fun GlobalContextScreen() {
             Column(Modifier.padding(16.dp)) {
                 Row(Modifier.searchableSetting(
                     SettingsSection.GLOBAL_CONTEXT, L.settings.globalContext.builtInContext, hint = L.settings.globalContext.byAntigemReadOnlyFirstMessage, keywords = "system prompt environment"
-                ).toggleRowSemantics(builtInOn, { GlobalContext.setBuiltInEnabled(it) }), verticalAlignment = Alignment.CenterVertically) {
+                ).settingsToggle(builtInOn, { GlobalContext.setBuiltInEnabled(it) }), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(L.settings.globalContext.builtInContext, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -93,7 +97,7 @@ fun GlobalContextScreen() {
                             Text(L.settings.globalContext.byAntigemReadOnlyFirstMessage, fontSize = 12.sp, color = muted)
                         }
                     }
-                    Switch(checked = builtInOn, onCheckedChange = { GlobalContext.setBuiltInEnabled(it) }, modifier = Modifier.mergedIntoRow())
+                    Switch(checked = builtInOn, onCheckedChange = null)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -112,6 +116,7 @@ fun GlobalContextScreen() {
                     Text(if (showBuiltIn) L.settings.globalContext.hideTheText else L.settings.globalContext.showExactlyWhatIsSent)
                 }
                 if (showBuiltIn) {
+                    val builtIn = remember(place) { GlobalContext.builtInText() }
                     SelectionContainer {
                         Text(
                             builtIn,
@@ -138,7 +143,12 @@ fun GlobalContextScreen() {
                     Text(L.settings.globalContext.yourContext, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(L.settings.globalContext.yourOwnInstructionsForEveryChat, fontSize = 12.sp, color = muted)
                 }
-                FilledTonalButton(modifier = Modifier.searchableSetting(SettingsSection.GLOBAL_CONTEXT, L.common.add, keywords = "instructions"), onClick = { editing = GlobalContext.Entry(title = "", text = "") }) {
+                FilledTonalButton(
+                    modifier = Modifier.searchableSetting(SettingsSection.GLOBAL_CONTEXT, L.common.add, keywords = "instructions")
+                        .searchTarget(SettingsSection.GLOBAL_CONTEXT, L.settings.contextVariables.insert)
+                        .searchTarget(SettingsSection.GLOBAL_CONTEXT, L.settings.contextVariables.previewDraft),
+                    onClick = { editing = GlobalContext.Entry(title = "", text = "") }
+                ) {
                     Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(L.common.add)
@@ -215,15 +225,18 @@ private fun EntryEditor(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var title by remember { mutableStateOf(entry.title) }
-    var text by remember { mutableStateOf(entry.text) }
+    var title by remember { mutableStateOf(TextFieldValue(entry.title, TextRange(entry.title.length))) }
+    var text by remember { mutableStateOf(TextFieldValue(entry.text, TextRange(entry.text.length))) }
+    val titleFocus = remember { FocusRequester() }
+    val textFocus = remember { FocusRequester() }
+    var editingTitle by remember { mutableStateOf(false) }
     var everyMessage by remember { mutableStateOf(entry.everyMessage) }
     var forJarvis by remember { mutableStateOf(entry.forJarvis) }
     var confirmDelete by remember { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     val closeEditor = ai.antigem.ui.settings.agents.rememberEditorClose(
-        title != entry.title || text != entry.text || everyMessage != entry.everyMessage || forJarvis != entry.forJarvis,
+        title.text != entry.title || text.text != entry.text || everyMessage != entry.everyMessage || forJarvis != entry.forJarvis,
         false, onDismiss
     )
     AlertDialog(
@@ -236,14 +249,29 @@ private fun EntryEditor(
                 OutlinedTextField(
                     value = title, onValueChange = { title = it }, singleLine = true,
                     label = { Text(L.settings.globalContext.title) }, placeholder = { Text(L.settings.globalContext.eGLanguage) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus)
+                        .onFocusChanged { if (it.isFocused) editingTitle = true }
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = text, onValueChange = { text = it },
                     label = { Text(L.settings.globalContext.whatTheAgentShouldKnowOr) },
                     minLines = 5, maxLines = 12,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusRequester(textFocus)
+                        .onFocusChanged { if (it.isFocused) editingTitle = false }
+                )
+                ContextVariableTools(
+                    entry = entry.copy(title = title.text, text = text.text, forJarvis = forJarvis),
+                    field = if (editingTitle) title else text,
+                    onInsert = { updated ->
+                        if (editingTitle) {
+                            title = updated
+                            titleFocus.requestFocus()
+                        } else {
+                            text = updated
+                            textFocus.requestFocus()
+                        }
+                    }
                 )
                 Spacer(Modifier.height(14.dp))
                 Text(L.settings.globalContext.whenToSend, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -251,7 +279,7 @@ private fun EntryEditor(
                 WhenOption(L.settings.globalContext.everyMessage, L.settings.globalContext.forRulesTheAgentMustNever, everyMessage) { everyMessage = true }
                 Spacer(Modifier.height(10.dp))
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { forJarvis = !forJarvis }.semantics { role = Role.Switch; toggleableState = ToggleableState(forJarvis) }.padding(vertical = 6.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).settingsToggle(forJarvis, { forJarvis = it }).padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -262,18 +290,18 @@ private fun EntryEditor(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Switch(checked = forJarvis, onCheckedChange = { forJarvis = it }, modifier = Modifier.mergedIntoRow())
+                    Switch(checked = forJarvis, onCheckedChange = null)
                 }
             }
         },
         confirmButton = {
             Button(
-                enabled = text.isNotBlank(),
-                onClick = { onSave(entry.copy(title = title.trim(), text = text.trim(), everyMessage = everyMessage, forJarvis = forJarvis)) }
+                enabled = text.text.isNotBlank(),
+                onClick = { onSave(entry.copy(title = title.text.trim(), text = text.text.trim(), everyMessage = everyMessage, forJarvis = forJarvis)) }
             ) { Text(L.common.save) }
         },
         dismissButton = {
-            Row {
+            SettingsActions(horizontalArrangement = Arrangement.End) {
                 if (!isNew) TextButton(onClick = { confirmDelete = true }) { Text(L.common.delete, color = MaterialTheme.colorScheme.error) }
                 TextButton(onClick = closeEditor) { Text(L.common.cancel) }
             }
@@ -284,7 +312,7 @@ private fun EntryEditor(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(L.settings.language.deleteTitle(entry.title.ifBlank { L.common.untitled })) },
-            text = { Text(L.settings.globalContext.newMessagesWillNoLongerCarry) },
+            text = { SettingsDialogText(L.settings.globalContext.newMessagesWillNoLongerCarry) },
             confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text(L.common.delete, color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(L.common.cancel) } }
         )
@@ -301,7 +329,7 @@ private fun WhenOption(title: String, subtitle: String, selected: Boolean, onSel
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(selected = selected, onClick = onSelect, modifier = Modifier.mergedIntoRow())
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.size(48.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 14.sp)
             Text(subtitle, fontSize = 11.5.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

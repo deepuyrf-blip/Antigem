@@ -1,5 +1,7 @@
 package ai.antigem.data.agent.opencode
 
+import ai.antigem.domain.model.RequestUsage
+
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.ChoiceOption
 import ai.antigem.domain.model.ChoiceQuestion
@@ -32,7 +34,11 @@ val OpenCodeJson = Json { ignoreUnknownKeys = true; explicitNulls = false; encod
  *
  * Not thread safe: the backend only touches it on its single worker.
  */
-class OpenCodeTranscript(var sessionId: String = "") {
+class OpenCodeTranscript(
+    var sessionId: String = "",
+    /** Markdown and HTML need attachment names only. Skip decoding and caching their image bytes. */
+    private val includeMedia: Boolean = true
+) {
 
     class Part(val key: String, val kind: Kind) {
         enum class Kind { TEXT, REASONING, TOOL }
@@ -144,6 +150,8 @@ class OpenCodeTranscript(var sessionId: String = "") {
     }
 
     private val messages = LinkedHashMap<String, Msg>()
+    var requestUsage: RequestUsage? = null
+        private set
     val pendingPermissions = LinkedHashMap<String, Permission>()
     val pendingForms = LinkedHashMap<String, Form>()
 
@@ -164,6 +172,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
 
     fun reset(id: String) {
         sessionId = id
+        requestUsage = null
         messages.clear(); shellResults.clear(); subagentResults.clear()
         made = HashMap()
         pendingPermissions.clear()
@@ -234,6 +243,13 @@ class OpenCodeTranscript(var sessionId: String = "") {
     }
 
     private fun syncActiveState(sorted: List<JsonObject>, active: Boolean, preserveLiveCompacting: Boolean) {
+        if (!preserveLiveCompacting) {
+            // History can include several calls per reply. Stop at a completed summary.
+            val latest = messages.values.lastOrNull {
+                it.role == "summary" || (it.role == "assistant" && !it.local && it.requestTokens() > 0)
+            }
+            requestUsage = latest?.requestUsage()
+        }
         isTurnActive = active
         val hasRunningCompaction = sorted.any { it.str("type") == "compaction" && it.str("status") == "running" }
         compacting = when {
@@ -264,11 +280,12 @@ class OpenCodeTranscript(var sessionId: String = "") {
                     val data = f.str("data").orEmpty()
                     if (!mime.startsWith("image/") || data.isBlank()) null
                     else ai.antigem.domain.model.ChatAttachment(
-                        id = "${id}_img_$i", name = f.str("name") ?: "image", path = "", isImage = true, mimeType = mime, base64 = data
+                        id = "${id}_img_$i", name = f.str("name") ?: "image", path = "", isImage = true, mimeType = mime,
+                        base64 = if (includeMedia) data else null
                     )
                 }
                 // their data is kept as files: the message holds only the paths for the rest of the chat
-                msg.images = ai.antigem.data.media.InlineMediaStore.stored(images)
+                msg.images = if (includeMedia) ai.antigem.data.media.InlineMediaStore.stored(images) else images
                 msg.attachmentNames = files.filter { f -> !(f.str("mime").orEmpty().startsWith("image/") && !f.str("data").isNullOrBlank()) }
                     .mapNotNull { it.str("name") ?: it.str("uri")?.substringAfterLast('/') }
                 messages[id] = msg
@@ -309,7 +326,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
                             state.o("metadata").long("exit")?.let { p.exitCode = it.toInt() }
                             p.toolAnswers = answersOf(state.o("metadata"))
                             p.toolMeta = toolMetaOf(state.o("metadata"))
-                            p.toolImages = contentImages(state.a("content"), p.key, detailPending = p.detailPending)
+                            if (includeMedia) p.toolImages = contentImages(state.a("content"), p.key, detailPending = p.detailPending)
                             keepReadLines(p)
                             p.startedAt = co.o("time").long("ran") ?: co.o("time").long("created")
                             p.waitedMs = co.o("time").long("ran")?.let { ran -> co.o("time").long("created")?.let { ran - it } }?.takeIf { it > 0 }
@@ -434,6 +451,12 @@ class OpenCodeTranscript(var sessionId: String = "") {
             "session.inbox.enqueued" -> {
                 val id = d.str("inboxID") ?: return false
                 val item = d.o("item")
+                if (item.str("type") == "synthetic") {
+                    val payload = item.o("payload") ?: return false
+                    if (payload.o("metadata").str("source") != "shell") return false
+                    messages[id] = syntheticNotice(id, System.currentTimeMillis(), payload)
+                    return true
+                }
                 if (item.str("type") != "user") return false
                 val existing = messages[id]
                 if (existing != null) {
@@ -462,6 +485,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
                 msg.finish = d.str("finish")
                 msg.completed = System.currentTimeMillis()
                 applyTokens(msg, d.o("tokens"), d.dbl("cost"))
+                if (msg.requestTokens() > 0) requestUsage = msg.requestUsage()
                 msg.parts.forEach { it.streaming = false }
             }
             "session.step.failed" -> {
@@ -536,6 +560,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
                 compactionEventSeq++
             }
             "session.compaction.ended" -> {
+                requestUsage = RequestUsage(compacted = true)
                 compacting = false
                 retryNotice = null
                 compactionEventSeq++
@@ -643,7 +668,10 @@ class OpenCodeTranscript(var sessionId: String = "") {
     private fun syntheticNotice(id: String, created: Long, m: JsonObject): Msg {
         val md = m.o("metadata")
         val description = m.str("description")?.takeIf { it.isNotBlank() }
-        val body = m.str("text").orEmpty().replace(BACKGROUND_RESULT_TAG, "").trim()
+        val text = m.str("text").orEmpty()
+        val body = if (md.str("source") == "shell" && text.startsWith("<shell ") && text.endsWith("</shell>")) {
+            text.substringAfter('\n').removeSuffix("</shell>").trim()
+        } else text.replace(BACKGROUND_RESULT_TAG, "").trim()
         val state = md.str("state")
         val signal = md.str("signal")
         val exit = md.long("exit")?.toInt()
@@ -739,6 +767,14 @@ class OpenCodeTranscript(var sessionId: String = "") {
         for (msg in messages.values.reversed()) msg.parts.find { it.key == key }?.let { return it }
         return null
     }
+
+    private fun Msg.requestTokens() = inputTokens + outputTokens + reasoningTokens + cacheRead + cacheWrite
+
+    private fun Msg.requestUsage(): RequestUsage =
+        if (role == "summary") RequestUsage(compacted = true) else RequestUsage(
+            used = requestTokens(), model = model, input = inputTokens, output = outputTokens + reasoningTokens,
+            cacheRead = cacheRead, cacheWrite = cacheWrite, atMs = created.takeIf { it > 0 }
+        )
 
     private fun applyTokens(msg: Msg, t: JsonObject?, cost: Double?) {
         if (t == null) return
@@ -1033,7 +1069,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
         val created = p.toolName.equals("write", true) && status == "SUCCESS" && p.toolOutput.startsWith("Created file")
         val body = when {
             meta?.diff != null -> meta.diff
-            created -> p.toolInput.str("content")?.takeIf { it.isNotEmpty() }?.trimEnd('\n')?.lines()?.joinToString("\n") { "+$it" } ?: p.toolOutput
+            created -> p.toolInput.str("content")?.takeIf { it.isNotEmpty() }?.trimEnd('\n')?.lineSequence()?.joinToString("\n") { "+$it" } ?: p.toolOutput
             else -> toolText(p.toolName, p.toolOutput, meta)
         }
         // a read: its output is the text without line numbers already (keepReadLines), the first line number kept
@@ -1052,7 +1088,10 @@ class OpenCodeTranscript(var sessionId: String = "") {
                 add(L.agent.openCodeTranscript.innerToolCalls(meta.innerCalls.size) + "\n" + meta.innerCalls.joinToString("\n"))
             }
         }
-        val output = buildString {
+        // Keep a single copy of plain results, including file reads and long shell logs.
+        val plain = body.isNotEmpty() && notes.isEmpty() && p.toolError.isNullOrBlank() &&
+            meta?.childSession == null && meta?.backgroundShell == null
+        val output = if (plain) body else buildString {
             // notes first: they say how the call really ended, before its (possibly long) output
             if (notes.isNotEmpty()) append(notes.joinToString("\n"))
             if (body.isNotEmpty()) { if (isNotEmpty()) append("\n\n"); append(body) }
@@ -1272,8 +1311,10 @@ class OpenCodeTranscript(var sessionId: String = "") {
             return "$provider/$id"
         }
 
-        fun contentText(content: JsonArray?): String =
-            content.orEmpty().mapNotNull { c -> c.obj()?.takeIf { it.str("type") == "text" }?.str("text") }.joinToString("\n").trim()
+        fun contentText(content: JsonArray?): String {
+            val texts = content.orEmpty().mapNotNull { c -> c.obj()?.takeIf { it.str("type") == "text" }?.str("text") }
+            return (texts.singleOrNull() ?: texts.joinToString("\n")).trim()
+        }
 
         /** Marker [preview.Text] inserts when the bridge cuts a long string in a message-list preview. */
         private const val PREVIEW_CUT_MARKER = "\n⋯ "

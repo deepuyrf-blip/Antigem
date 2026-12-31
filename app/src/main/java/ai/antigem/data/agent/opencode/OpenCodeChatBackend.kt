@@ -1,5 +1,7 @@
 package ai.antigem.data.agent.opencode
 
+import ai.antigem.domain.model.RequestUsage
+
 import android.app.Application
 import android.util.Log
 import ai.antigem.data.agent.queue.QueueDelivery
@@ -103,6 +105,8 @@ class OpenCodeChatBackend(
     private val _isStreaming = MutableStateFlow(false)
     override val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
     private val _queueTurn = MutableStateFlow<QueueTurn?>(null)
+    private val _compactingChat = MutableStateFlow<String?>(null)
+    internal val compactingChat = _compactingChat.asStateFlow()
     override val queueTurn: StateFlow<QueueTurn?> = _queueTurn.asStateFlow()
     override val runningCommands = bridgeCommands(backendScope, client::commands)
     private val _isLoadingConversation = MutableStateFlow(false)
@@ -138,6 +142,16 @@ class OpenCodeChatBackend(
     private val _selectedModelId = MutableStateFlow(prefs.model.value)
     /** "provider/model" of the chat on screen (blank until OpenCode's default is known). */
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
+    private val modelWindows = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val lastRequest = MutableStateFlow<Pair<String, RequestUsage>?>(null)
+    val contextUsage = combine(lastRequest, currentConversation, selectedModelId, modelWindows) { request, chat, selected, windows ->
+        val reading = request?.takeIf { chat?.agent == kind && chat.id == it.first }?.second
+        val model = selected.ifBlank { reading?.model.orEmpty() }
+        val reported = reading?.model
+        val matches = reported.isNullOrBlank() || reported == model ||
+            ('/' !in reported && reported == model.substringAfter('/'))
+        (reading?.takeIf { matches } ?: RequestUsage()).copy(model = model, window = windows[model] ?: 0)
+    }.stateIn(backendScope, SharingStarted.Eagerly, RequestUsage())
     private val _providers = MutableStateFlow<List<OpenCodeProviderInfo>>(emptyList())
     val providers: StateFlow<List<OpenCodeProviderInfo>> = _providers.asStateFlow()
 
@@ -390,6 +404,7 @@ class OpenCodeChatBackend(
     /** OpenCode was turned off: stop everything and forget its chats. */
     fun stop() {
         loopJob?.cancel(); loopJob = null
+        modelWindows.value = emptyMap()
         eventsJob?.cancel(); eventsJob = null
         modelsJob?.cancel(); modelsJob = null
         agentsJob?.cancel(); agentsJob = null
@@ -409,6 +424,7 @@ class OpenCodeChatBackend(
 
     /** Leaves the chat on screen (another agent's chat opens). */
     fun detach() {
+        lastRequest.value = null
         _isStreaming.value = false
         _isLoadingConversation.value = false
         _pendingPermissions.value = emptyList()
@@ -426,6 +442,7 @@ class OpenCodeChatBackend(
         emitJob?.cancel()
         emitJob = null
         _queueTurn.value = null
+        _compactingChat.value = null
         watchdogJob?.cancel()
         watchdogJob = null
         attachedId = id
@@ -490,8 +507,8 @@ class OpenCodeChatBackend(
     suspend fun uninstallInfo(): Result<ai.antigem.ui.agents.AgentUninstallInfo> = client.uninstallInfo()
 
     /** Installs ("install"), updates ("update"), or uninstalls ("uninstall") OpenCode on the server and follows the job's log. */
-    fun startCliJob(action: String, deleteData: Boolean = false) {
-        backendScope.launch {
+    fun startCliJob(action: String, deleteData: Boolean = false): kotlinx.coroutines.Job {
+        return backendScope.launch {
             client.startCliJob(action, deleteData)
                 .onSuccess { job ->
                     _cliJob.value = job
@@ -576,6 +593,15 @@ class OpenCodeChatBackend(
                     val modelRes = client.get("/model")
                     if (modelsRefreshSeq.get() != seq) return@launch
                     val res = modelRes.getOrNull()
+                    // Include hidden and disabled models. An existing session can still use one.
+                    res?.obj()?.a("data")?.let { data ->
+                        modelWindows.value = data.mapNotNull { item ->
+                            val m = item.obj() ?: return@mapNotNull null
+                            val id = OpenCodeTranscript.modelRef(m) ?: return@mapNotNull null
+                            val limit = m.o("limit").long("context")?.takeIf { it > 0 } ?: return@mapNotNull null
+                            id to limit
+                        }.toMap()
+                    }
                     val list = res?.obj()?.a("data").orEmpty().mapNotNull { it.obj() }
                         .filter { (it.str("type") ?: "chat") == "chat" && it.bool("enabled") != false && it.str("status") != "deprecated" }
                         .map { m ->
@@ -999,6 +1025,7 @@ class OpenCodeChatBackend(
         val conv = store.currentConversation.value ?: return null
         if (conv.agent != AgentKind.OPENCODE) return null
         if (_state.value.isBlocking) {
+            store.sendingClientId?.let(store.onSendCancelled)
             _toasts.tryEmit("OpenCode is not available: ${_state.value.label}. Check Settings → OpenCode.")
             return null
         }
@@ -1012,7 +1039,8 @@ class OpenCodeChatBackend(
         store.currentConversation.value = updated
         _isStreaming.value = true
         _conversationError.value = null
-        val msgId = newId("msg", descending = false)
+        val start = store.sending
+        val msgId = start?.id ?: newId("msg", descending = false)
         val variant = _variant.value
         return backendScope.launch(worker) {
             if (delivery?.immediate == true && (attachedId != conv.id ||
@@ -1053,6 +1081,7 @@ class OpenCodeChatBackend(
                 }
                 val r = client.post("/session", body)
                 if (r.isFailure) {
+                    if (start != null) store.onSendCancelled(msgId)
                     delivery?.rejected()
                     fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.couldNotStartTheOpencodeChat, r.exceptionOrNull())
                     return@launch
@@ -1082,8 +1111,9 @@ class OpenCodeChatBackend(
                 if (syncSeq != null && modelRefJson(wantedModel, variant) != null) {
                     val switched = syncSessionModel(conv.id, wantedModel, variant, syncSeq)
                     if (switched.isFailure) {
+                        if (start != null) store.onSendCancelled(msgId)
                         delivery?.rejected()
-                    fail(conv.id, msgId, pendingTurn, "Could not switch the model", switched.exceptionOrNull())
+                        fail(conv.id, msgId, pendingTurn, "Could not switch the model", switched.exceptionOrNull())
                         return@launch
                     }
                 }
@@ -1101,6 +1131,22 @@ class OpenCodeChatBackend(
                 return@launch
             }
             val promptText = (listOf(text) + notes).filter { it.isNotBlank() }.joinToString("\n\n")
+            if (start != null && !start.beginWrite(awaitStart = true)) {
+                if (attachedId == conv.id) transcript.removeLocalPrompt(msgId)
+                if (pendingTurn != null && activeTurns[conv.id] === pendingTurn) {
+                    activeTurns.remove(conv.id)
+                    running.remove(conv.id)
+                    publishConversations()
+                    if (attachedId == conv.id) transcript.apply("session.idle", JsonObject(emptyMap()))
+                }
+                if (attachedId == conv.id) emitNow()
+                store.onSendCancelled(msgId)
+                return@launch
+            }
+            suspend fun started(success: Boolean) {
+                if (start?.finishStart() == true && success && pendingTurn != null &&
+                    activeTurns[conv.id] === pendingTurn) interrupt(conv.id)
+            }
             // "/name …" picked from the "/" menu: one of OpenCode's commands runs through its command call (OpenCode
             // stores the command's own prompt as the message, so the typed one is dropped); a skill is attached
             val typed = ai.antigem.data.remote.PromptExpansion.collapse(text).trim()
@@ -1112,9 +1158,11 @@ class OpenCodeChatBackend(
                     put("text", (listOf(args) + notes).filter { it.isNotBlank() }.joinToString("\n\n"))
                     if (files.isNotEmpty()) put("files", JsonArray(files))
                 })
+                started(r.isSuccess)
                 if (r.isSuccess) { delivery?.accepted(); onAccepted?.invoke() } else delivery?.rejected()
                 if (r.isFailure) fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.opencodeDidNotRunSlashname(slashName), r.exceptionOrNull())
                 else if (attachedId == conv.id) {
+                    if (start != null) store.onSendQueued(msgId)
                     transcript.dropLocal(msgId)
                     emitNow()
                 }
@@ -1126,6 +1174,7 @@ class OpenCodeChatBackend(
                 if (files.isNotEmpty()) put("files", JsonArray(files))
                 if (slashName != null && slashName in skillIds) put("skills", buildJsonArray { add(buildJsonObject { put("id", slashName) }) })
             })
+            started(r.isSuccess)
             if (r.isSuccess) { delivery?.accepted(); onAccepted?.invoke() } else delivery?.rejected()
             if (r.isFailure) fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.opencodeDidNotTakeTheMessage, r.exceptionOrNull())
         }
@@ -1174,6 +1223,14 @@ class OpenCodeChatBackend(
 
     override suspend fun killRunningCommand(command: RunningCommand): Boolean = withContext(worker) {
         val id = command.conversationId
+        if (command.killScope == RunningCommandKillScope.COMMAND) {
+            if (attachedId != id || !canStop(command, RunningCommandKillScope.COMMAND)) return@withContext false
+            val path = "/shell/${command.id}"
+            val shell = client.get(path).getOrNull().obj().o("data") ?: return@withContext false
+            if (shell.str("status") != "running" || shell.o("metadata").str("sessionID") != id ||
+                !canStop(command, RunningCommandKillScope.COMMAND)) return@withContext false
+            return@withContext client.api("DELETE", path).isSuccess
+        }
         val turn = command.turnId ?: return@withContext false
         if (!canStop(command, RunningCommandKillScope.TURN) || command.isBackground || attachedId != id ||
             queueTurn.value != QueueTurn(id, turn) || !transcript.isLiveShell(command.toolCallId)) return@withContext false
@@ -1300,6 +1357,32 @@ class OpenCodeChatBackend(
         }
     }
 
+    /** Detached, preview-only read. No shared transcript, selection or loadOlder state. */
+    internal suspend fun previewPage(id: String, cursor: String?, detail: String?): Pair<List<ChatMessage>, String?> {
+        var limit = 32
+        val query = cursor?.let { "cursor=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "order=desc"
+        while (true) {
+            val page = try {
+                client.memoryMessages("/session/$id/message?limit=$limit&$query&antigem_preview=1") {}
+            } catch (e: MemoryPageTooLarge) {
+                if (limit == 1) throw e
+                limit /= 2
+                continue
+            }
+            val transcript = OpenCodeTranscript(id)
+            transcript.loadHistory(checkNotNull(page.a("data")).map { checkNotNull(it.obj()) }, active = false)
+            if (detail != null) {
+                val msg = checkNotNull(transcript.messageOfTool(detail))
+                val data = client.messagePage("/session/$id/message/$msg").getOrThrow().first
+                transcript.applyFullMessage(checkNotNull(data.o("data")))
+            }
+            return transcript.toChatMessages(id) to page.o("cursor").str("next")?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    internal suspend fun exportPages(id: String, emit: (List<ChatMessage>) -> Unit) =
+        exportOpenCodePages(id, emit, client::messagePage)
+
     /** Newest page first. Discard each transcript once memory has extracted its text. */
     internal suspend fun memoryPages(id: String, tailOnly: Boolean, consume: (List<ChatMessage>) -> Boolean) {
         var limit = if (tailOnly) 32 else 100
@@ -1338,7 +1421,7 @@ class OpenCodeChatBackend(
     }
 
     /**
-     * Messages of a chat that is not open (export / share from the sidebar). Paged like [reload]: OpenCode rejects a
+     * Messages for sharing and other list readers. File exports use [exportPages]. OpenCode rejects a
      * `limit` above 200. Throws when OpenCode can not be reached or refuses, so callers show the real error.
      */
     suspend fun loadMessages(id: String): List<ChatMessage> {
@@ -1799,9 +1882,11 @@ class OpenCodeChatBackend(
         val id = attachedId ?: return
         val messages = ai.antigem.ui.chat.ChatPerf.emit { transcript.toChatMessages(id) }
         if (store.currentConversation.value?.id != id) return
+        lastRequest.value = transcript.requestUsage?.let { id to it }
         _messages.value = messages
         _pendingPermissions.value = transcript.pendingPermissions.values.toList()
         _isStreaming.value = transcript.isTurnActive
+        _compactingChat.value = id.takeIf { transcript.compacting }
         _queueTurn.value = activeTurns[id]?.takeIf {
             transcript.isTurnActive && !transcript.compacting && transcript.pendingForms.isEmpty() &&
                 synchronized(created) { id in created }

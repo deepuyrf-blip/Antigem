@@ -1,5 +1,6 @@
 package ai.antigem.data.preferences
 
+import ai.antigem.data.local.TerminalShell
 import ai.antigem.data.remote.core.BridgeProtocol
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -128,6 +129,8 @@ class AuthPreferences(private val context: Context) {
         val PREFERRED_MODEL_NAME = stringPreferencesKey("preferred_model_name")
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode") // "SYSTEM", "DARK", "LIGHT"
         val TERMINAL_FONT_SIZE = androidx.datastore.preferences.core.intPreferencesKey("terminal_font_size")
+        private val LOCAL_SHELL = stringPreferencesKey("terminal_local_shell")
+        private val REMOTE_SHELL = stringPreferencesKey("terminal_remote_shell")
         val TERMINAL_CURSOR_STYLE = stringPreferencesKey("terminal_cursor_style")
         val TERMINAL_BUFFER_SIZE = androidx.datastore.preferences.core.intPreferencesKey("terminal_buffer_size")
         val TERMINAL_THEME = stringPreferencesKey("terminal_theme")
@@ -141,6 +144,7 @@ class AuthPreferences(private val context: Context) {
         val COMMAND_SANDBOX_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("command_sandbox_enabled")
         val REQUIRE_APPROVAL_FOR_FILE_EDITS = androidx.datastore.preferences.core.booleanPreferencesKey("require_approval_for_file_edits")
         val DEFAULT_APPROVAL_SCOPE = stringPreferencesKey("default_approval_scope")
+        val GROUP_CHATS_BY_FOLDER = androidx.datastore.preferences.core.booleanPreferencesKey("group_chats_by_folder")
         val GROUP_CHATS_BY_WORKSPACE = androidx.datastore.preferences.core.booleanPreferencesKey("group_chats_by_workspace")
         val GROUP_AGENT_STEPS = androidx.datastore.preferences.core.booleanPreferencesKey("group_agent_steps")
         val GROUP_STEPS_MIN = androidx.datastore.preferences.core.intPreferencesKey("group_steps_min")
@@ -168,6 +172,13 @@ class AuthPreferences(private val context: Context) {
         val FLOATING_SWITCHER_AUTO_COLLAPSE_SEC = androidx.datastore.preferences.core.intPreferencesKey("floating_switcher_auto_collapse_sec")
         val FLOATING_SWITCHER_POS_X = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_pos_x")
         val FLOATING_SWITCHER_POS_Y = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_pos_y")
+        val NAV_STYLE = stringPreferencesKey("navigation_style")
+        val NAV_PINS = stringPreferencesKey("navigation_pins")
+        val NAV_CHATS = stringPreferencesKey("navigation_chats")
+        val NAV_ORDER = stringPreferencesKey("navigation_page_order")
+        val NAV_SIZE = stringPreferencesKey("navigation_size")
+        val NAV_HIDE_IME = androidx.datastore.preferences.core.booleanPreferencesKey("navigation_hide_ime")
+        val NAV_HAPTICS = androidx.datastore.preferences.core.booleanPreferencesKey("navigation_haptics")
         val PAGE_OVERVIEW_MODE = stringPreferencesKey("page_overview_mode")
         val FLOATING_SWITCHER_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_scale")
         val OVERVIEW_PILL_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("overview_pill_scale")
@@ -199,7 +210,7 @@ class AuthPreferences(private val context: Context) {
         const val DEFAULT_CLAUDE_BINARY_PATH = "~/../usr/bin/claude"
         /** Where the official OpenCode installer (and the app's own installer) puts it. */
         const val DEFAULT_OPENCODE_BINARY_PATH = "~/.opencode/bin/opencode"
-        /** Codex: the Termux package (`pkg install codex`). */
+        /** Codex: the Termux package (`pkg install openssl codex`). */
         const val DEFAULT_CODEX_BINARY_PATH = "~/../usr/bin/codex"
 
         const val TOKEN_PREFIX = BridgeProtocol.PREFIX
@@ -431,13 +442,14 @@ class AuthPreferences(private val context: Context) {
 
         /** Settings that also live in the SharedPreferences copy, with the same names and types. */
         private val MIRRORED_STRINGS = listOf(
-            FLOATING_SWITCHER_STYLE, EDGE_DESIGN, EDGE_EXPANSION,
+            NAV_STYLE, NAV_PINS, NAV_CHATS, NAV_ORDER, NAV_SIZE, FLOATING_SWITCHER_STYLE, EDGE_DESIGN, EDGE_EXPANSION,
             AGY_BINARY_PATH, AGY_BRIDGE_BINARY_PATH, AGY_BRIDGE_HTTP_URL, AGY_HUB_URL, APP_THEME_MODE, CHAT_HEADER_ITEMS,
             CHROOT_USERNAME, CLAUDE_BINARY_PATH, ENVIRONMENT_TYPE, FLOATING_SWITCHER_HANDLE_ICON, FLOATING_SWITCHER_ITEMS,
             FLOATING_SWITCHER_ORIENTATION, PAGE_OVERVIEW_LAYOUT, PAGE_OVERVIEW_MODE, SECURITY_TOKEN, TERMINAL_CURSOR_STYLE,
-            TERMINAL_DRAWER_SWIPE_AREA, TERMINAL_EXTRA_KEYS, TERMINAL_SESSION_SHORTCUTS, TERMINAL_THEME,
+            LOCAL_SHELL, REMOTE_SHELL, TERMINAL_DRAWER_SWIPE_AREA, TERMINAL_EXTRA_KEYS, TERMINAL_SESSION_SHORTCUTS, TERMINAL_THEME,
         )
         private val MIRRORED_BOOLEANS = listOf(
+            NAV_HIDE_IME, NAV_HAPTICS,
             AUTO_SHOW_FLOATING_BUBBLE_ON_MINIMIZE, GROUP_AGENT_STEPS, IS_FLOATING_BUBBLE_ENABLED, IS_FLOATING_DIAGNOSTICS_ENABLED,
             IS_FLOATING_NETWORK_INSPECTOR_ENABLED, IS_FLOATING_SWITCHER_ENABLED, IS_NETWORK_INSPECTOR_ENABLED, FLOATING_SWITCHER_KEEP_ABOVE_INPUT,
             FLOATING_SWITCHER_LOCKED,
@@ -527,6 +539,14 @@ class AuthPreferences(private val context: Context) {
         syncPrefs.edit().putString("edge_header_name", currentEdgeHeaderName).putString("edge_header_value", currentEdgeHeaderValue).commit()
     }
 
+    val chatGrouping = context.dataStore.data.map { prefs ->
+        when {
+            prefs[GROUP_CHATS_BY_FOLDER] == true -> ai.antigem.domain.model.ChatGrouping.FOLDER
+            prefs[GROUP_CHATS_BY_WORKSPACE] == true -> ai.antigem.domain.model.ChatGrouping.PROJECT
+            else -> ai.antigem.domain.model.ChatGrouping.DATE
+        }
+    }
+
     val groupChatsByWorkspace: Flow<Boolean> = context.dataStore.data.map { it[GROUP_CHATS_BY_WORKSPACE] ?: false }
 
     private fun <T> agySetting(account: Preferences.Key<T>, gemini: Preferences.Key<T>): Flow<T?> =
@@ -602,6 +622,20 @@ class AuthPreferences(private val context: Context) {
         }
         size
     }
+    private fun shellKey(remote: Boolean) = if (remote) REMOTE_SHELL else LOCAL_SHELL
+
+    fun terminalShellSync(remote: Boolean): TerminalShell =
+        TerminalShell.fromSaved(syncPrefs.getString(shellKey(remote).name, null))
+
+    val localTerminalShell = context.dataStore.data.map { TerminalShell.fromSaved(it[LOCAL_SHELL]) }.distinctUntilChanged()
+    val remoteTerminalShell = context.dataStore.data.map { TerminalShell.fromSaved(it[REMOTE_SHELL]) }.distinctUntilChanged()
+
+    suspend fun saveTerminalShell(remote: Boolean, shell: TerminalShell) {
+        val key = shellKey(remote)
+        syncPrefs.edit().putString(key.name, shell.name).apply()
+        context.dataStore.edit { it[key] = shell.name }
+    }
+
     val terminalCursorStyle: Flow<String> = context.dataStore.data.map { prefs ->
         val style = prefs[TERMINAL_CURSOR_STYLE] ?: "BAR"
         if (syncPrefs.getString("terminal_cursor_style", null) != style) {
@@ -710,6 +744,13 @@ class AuthPreferences(private val context: Context) {
         context.dataStore.edit { it[TERMINAL_CHAR_BASED_INPUT] = enabled }
     }
 
+    // Terminal and Connection show the same destination. Keep passwords in the editor only.
+    internal data class TerminalDestination(val ssh: Boolean, val host: String, val port: Int, val user: String)
+    internal val terminalDestination = context.dataStore.data.map {
+        TerminalDestination(it[USE_SSH_TERMINAL] ?: false, it[TERMUX_SSH_HOST] ?: "127.0.0.1",
+            it[TERMUX_SSH_PORT]?.toIntOrNull() ?: 8022, it[TERMUX_SSH_USER] ?: "root")
+    }.distinctUntilChanged()
+
     // a PC in use (Connect to PC) is the SSH server; its login is this phone's key, never a password
     // Keep a single version of all four fields when seeding a direct-SSH edit.
     internal class DirectLogin(val host: String, val port: Int, val user: String, val password: String)
@@ -734,6 +775,14 @@ class AuthPreferences(private val context: Context) {
     val isInteractiveUiToolEnabled: Flow<Boolean> = context.dataStore.data.map { it[IS_INTERACTIVE_UI_TOOL_ENABLED] ?: false }
     val contextWindowLimit: Flow<Int> = context.dataStore.data.map { it[CONTEXT_WINDOW_LIMIT] ?: 10 }
     val summaryModelId: Flow<String> = context.dataStore.data.map { it[SUMMARY_MODEL_ID] ?: "always_ask" }
+
+    /** Local record of the user's choice for this AGY installation and active profile. */
+    internal fun turboMcpDecision(ownerKey: String): String? =
+        syncPrefs.getString("agy_mcp_v1_$ownerKey", null)
+
+    internal fun rememberTurboMcpDecision(ownerKey: String, decision: String) {
+        syncPrefs.edit().putString("agy_mcp_v1_$ownerKey", decision).apply()
+    }
 
     val commandAutoExecutionPolicy: Flow<String> = context.dataStore.data.map {
         it[COMMAND_AUTO_EXECUTION_POLICY] ?: "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER"
@@ -1140,9 +1189,14 @@ class AuthPreferences(private val context: Context) {
         }
     }
 
-    suspend fun saveGroupChatsByWorkspace(enabled: Boolean) {
+    suspend fun saveGroupChatsByWorkspace(enabled: Boolean) = saveChatGrouping(
+        if (enabled) ai.antigem.domain.model.ChatGrouping.PROJECT else ai.antigem.domain.model.ChatGrouping.DATE
+    )
+
+    suspend fun saveChatGrouping(mode: ai.antigem.domain.model.ChatGrouping) {
         context.dataStore.edit { prefs ->
-            prefs[GROUP_CHATS_BY_WORKSPACE] = enabled
+            prefs[GROUP_CHATS_BY_WORKSPACE] = mode == ai.antigem.domain.model.ChatGrouping.PROJECT
+            prefs[GROUP_CHATS_BY_FOLDER] = mode == ai.antigem.domain.model.ChatGrouping.FOLDER
         }
     }
 
@@ -1334,6 +1388,47 @@ class AuthPreferences(private val context: Context) {
         context.dataStore.edit { it[FLOATING_SWITCHER_STYLE] = style }
     }
 
+    private fun navigationFrom(p: Preferences) = BottomNavigation.restore(
+        p[NAV_STYLE], p[NAV_PINS], p[NAV_SIZE], p[NAV_HIDE_IME], p[NAV_HAPTICS], p[NAV_ORDER], p[NAV_CHATS]
+    )
+
+    internal val bottomNavigation = context.dataStore.data.map(::navigationFrom).distinctUntilChanged()
+
+    internal fun bottomNavigationSync() = BottomNavigation.restore(
+        syncPrefs.getString(NAV_STYLE.name, null), syncPrefs.getString(NAV_PINS.name, null),
+        syncPrefs.getString(NAV_SIZE.name, null),
+        syncPrefs.getBoolean(NAV_HIDE_IME.name, true), syncPrefs.getBoolean(NAV_HAPTICS.name, true),
+        syncPrefs.getString(NAV_ORDER.name, null), syncPrefs.getString(NAV_CHATS.name, null)
+    )
+
+    internal suspend fun editBottomNavigation(change: (BottomNavigation) -> BottomNavigation) {
+        var changed = false
+        var removedImages = emptySet<String>()
+        val saved = context.dataStore.edit { p ->
+            val previous = navigationFrom(p)
+            val next = change(previous)
+            if (previous == next) return@edit
+            changed = true
+            removedImages = previous.chats.values.mapNotNull { it.image }.toSet() -
+                next.chats.values.mapNotNull { it.image }.toSet()
+            p[NAV_STYLE] = next.style.name
+            p[NAV_PINS] = next.pins.joinToString(",")
+            p[NAV_CHATS] = next.savedChats()
+            p[NAV_ORDER] = next.overview.joinToString(",")
+            p[NAV_SIZE] = next.size.name
+            p[NAV_HIDE_IME] = next.hideWithKeyboard
+            p[NAV_HAPTICS] = next.haptics
+        }
+        if (!changed) return
+        syncPrefs.edit().apply {
+            listOf(NAV_STYLE, NAV_PINS, NAV_CHATS, NAV_ORDER, NAV_SIZE).forEach { putString(it.name, saved[it]) }
+            listOf(NAV_HIDE_IME, NAV_HAPTICS).forEach { putBoolean(it.name, saved[it] == true) }
+        }.apply()
+        if (removedImages.isNotEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            removedImages.forEach { navigationImageFile(context, it)?.delete() }
+        }
+    }
+
     val switcherAppearance: Flow<SwitcherAppearance> = context.dataStore.data.map { p ->
         SwitcherAppearance.restored(
             p[EDGE_DESIGN], p[EDGE_EXPANSION], p[EDGE_IDLE_OPACITY], p[FLOATING_SWITCHER_EDGE_HANDLE_SCALE],
@@ -1517,7 +1612,7 @@ class AuthPreferences(private val context: Context) {
     }
 
     /** The page overview can be opened, so page pictures are worth taking. */
-    fun isPageOverviewInUseSync(): Boolean = getPageOverviewModeSync() != "OFF"
+    fun isPageOverviewInUseSync(): Boolean = getPageOverviewModeSync() != "OFF" || bottomNavigationSync().enabled
 
     /** Size of the overview's own pill ("OWN_PILL" mode); 1 = normal. */
     val overviewPillScale: Flow<Float> = context.dataStore.data

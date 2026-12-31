@@ -17,6 +17,7 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"gemini-server/pkg/attention"
+	"gemini-server/pkg/phoneenv"
 	"gemini-server/pkg/procgroup"
 )
 
@@ -139,6 +141,10 @@ type process struct {
 	nextID  int64
 	calls   map[int64]chan rpcResult
 	started time.Time
+
+	pluginPipes map[string]*io.PipeWriter // protected by mu
+	pluginsMu   sync.Mutex
+	plugins     *pluginIndex
 }
 
 // Manager owns the Codex app-server process and serves /api/codex/.
@@ -166,6 +172,9 @@ type Manager struct {
 	pendingIDs map[string]string          // gen:rawID → key
 	reqCounter int64
 	threads    map[string]time.Time // subscribed thread id → last activity
+	// Temporary forks have a side panel for requests and completion. They
+	// must not create global alerts pointing to a nonexistent history entry.
+	sideThreads map[string]bool
 	// attnFinal: each working thread's last answer so far, for the attention feed (attention.go)
 	attnFinal map[string]string
 
@@ -225,7 +234,7 @@ func (m *Manager) termuxPrefix() string {
 }
 
 // termuxNative reports a native Termux environment (not proot Ubuntu, which has its own /etc/os-release), where
-// Codex comes from the Termux package repository (`pkg install codex`).
+// Codex comes from the Termux package repository (`pkg install openssl codex`).
 func (m *Manager) termuxNative() bool {
 	prefix := m.termuxPrefix()
 	if prefix == "" {
@@ -276,7 +285,7 @@ func (m *Manager) ResolveBinary() (string, error) {
 		}
 	}
 	if m.termuxNative() {
-		return "", fmt.Errorf("%w (install it with `pkg install codex`, or pass --codex-bin)", errNotInstalled)
+		return "", fmt.Errorf("%w (install it with `pkg install openssl codex`, or pass --codex-bin)", errNotInstalled)
 	}
 	return "", fmt.Errorf("%w (install it from the app, or pass --codex-bin)", errNotInstalled)
 }
@@ -422,6 +431,9 @@ func (m *Manager) start() (*process, error) {
 		return nil, err
 	}
 	cmd := m.command(context.Background(), bin, "app-server", "--listen", "stdio://")
+	if err := phoneenv.Apply(cmd, "CODEX"); err != nil {
+		return nil, err
+	}
 	dir := m.WorkspaceDir
 	if fi, err := os.Stat(dir); dir == "" || err != nil || !fi.IsDir() {
 		dir = m.HomeDir
@@ -501,9 +513,15 @@ func (m *Manager) start() (*process, error) {
 // be answered, and none of its threads are subscribed any more).
 func (m *Manager) onExit(p *process) {
 	p.mu.Lock()
+	for _, pipe := range p.pluginPipes {
+		pipe.CloseWithError(errors.New("codex app-server exited"))
+	}
 	calls := p.calls
 	p.calls = map[int64]chan rpcResult{}
 	p.mu.Unlock()
+	p.pluginsMu.Lock()
+	p.clearPlugins()
+	p.pluginsMu.Unlock()
 	for _, ch := range calls {
 		ch <- rpcResult{err: errors.New("codex app-server exited")}
 	}
@@ -519,6 +537,7 @@ func (m *Manager) onExit(p *process) {
 		}
 	}
 	m.threads = make(map[string]time.Time)
+	m.sideThreads = nil
 	m.attnFinal = nil
 	m.evMu.Unlock()
 
@@ -636,6 +655,7 @@ func (m *Manager) Call(ctx context.Context, method string, params json.RawMessag
 		case "thread/unsubscribe", "thread/archive", "thread/delete", "thread/revert":
 			m.evMu.Lock()
 			delete(m.threads, head.ThreadID)
+			delete(m.sideThreads, head.ThreadID)
 			m.evMu.Unlock()
 		}
 	}
@@ -645,9 +665,33 @@ func (m *Manager) Call(ctx context.Context, method string, params json.RawMessag
 func (m *Manager) readLoop(p *process, r io.Reader) {
 	rd := bufio.NewReaderSize(r, 1<<20)
 	for {
-		line, err := rd.ReadBytes('\n')
-		if len(line) > 0 {
-			m.handleLine(p, line)
+		line, err := rd.ReadSlice('\n')
+		if id := pluginReplyID(line); id != "" {
+			// Drain even after cancellation. Never assemble a catalog in ReadBytes.
+			p.mu.Lock()
+			pipe := p.pluginPipes[id]
+			p.mu.Unlock()
+			for {
+				if pipe != nil {
+					_, _ = pipe.Write(line)
+				}
+				if err != bufio.ErrBufferFull {
+					break
+				}
+				line, err = rd.ReadSlice('\n')
+			}
+			if pipe != nil {
+				pipe.Close()
+			}
+		} else if len(line) > 0 {
+			// Notifications can retain the frame after this buffer is reused.
+			owned := bytes.Clone(line)
+			if err == bufio.ErrBufferFull {
+				var tail []byte
+				tail, err = rd.ReadBytes('\n')
+				owned = append(owned, tail...)
+			}
+			m.handleLine(p, owned)
 		}
 		if err != nil {
 			return
@@ -656,7 +700,7 @@ func (m *Manager) readLoop(p *process, r io.Reader) {
 }
 
 func (m *Manager) handleLine(p *process, line []byte) {
-	line = []byte(strings.TrimSpace(string(line)))
+	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
 		return
 	}
@@ -725,7 +769,9 @@ func (m *Manager) onServerRequest(p *process, msg wireMessage, line []byte) {
 		m.threads[tid] = time.Now()
 	}
 	req.Seq = m.appendLocked(line, key)
-	m.attnRequestLocked(req)
+	if !m.sideThreads[tid] {
+		m.attnRequestLocked(req)
+	}
 	m.evMu.Unlock()
 }
 
@@ -752,13 +798,16 @@ func (m *Manager) onNotification(p *process, msg wireMessage, line []byte) {
 		}
 	case "thread/closed", "thread/deleted":
 		delete(m.threads, tid)
+		delete(m.sideThreads, tid)
 	}
 	if tid != "" {
 		if _, ok := m.threads[tid]; ok {
 			m.threads[tid] = time.Now()
 		}
 	}
-	m.attnNotificationLocked(msg.Method, tid, msg.Params, key)
+	if !m.sideThreads[tid] {
+		m.attnNotificationLocked(msg.Method, tid, msg.Params, key)
+	}
 	if strings.HasPrefix(msg.Method, "thread/realtime/") {
 		m.dispatchRealtime(tid, msg.Method, msg.Params)
 		// high-volume / signaling-only frames are consumed directly by voice.go and should not evict chat history
@@ -776,6 +825,17 @@ func (m *Manager) trackResult(method string, result json.RawMessage) {
 		if tid := threadIDOf(result); tid != "" {
 			m.evMu.Lock()
 			m.threads[tid] = time.Now()
+			if method == "thread/fork" {
+				var reply struct {
+					Thread struct{ Ephemeral bool }
+				}
+				if json.Unmarshal(result, &reply) == nil && reply.Thread.Ephemeral {
+					if m.sideThreads == nil {
+						m.sideThreads = make(map[string]bool)
+					}
+					m.sideThreads[tid] = true
+				}
+			}
 			m.evMu.Unlock()
 		}
 	}
@@ -888,6 +948,7 @@ func (m *Manager) reaper() {
 			if _, err := m.call(ctx, p, "thread/unsubscribe", map[string]interface{}{"threadId": tid}); err == nil {
 				m.evMu.Lock()
 				delete(m.threads, tid)
+				delete(m.sideThreads, tid)
 				m.evMu.Unlock()
 			}
 			cancel()

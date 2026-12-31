@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"gemini-server/pkg/commands"
+	"gemini-server/pkg/phoneenv"
 	"gemini-server/pkg/procgroup"
 )
 
@@ -45,6 +46,10 @@ type Manager struct {
 	WorkspaceDir string
 	// BinPath is the --opencode-bin flag ("" = look it up).
 	BinPath string
+
+	// Remember a bounded set of exits to reject late tool results. Guarded by mu.
+	recentExits [64]string
+	exitIndex   int
 
 	mu        sync.Mutex
 	toolNames map[string]map[toolInputKey]string // session → pending input names, guarded by mu
@@ -368,6 +373,9 @@ func (m *Manager) start() error {
 		dir = m.HomeDir
 	}
 	cmd.Dir = dir
+	if err := phoneenv.Apply(cmd, "OPENCODE"); err != nil {
+		return err
+	}
 	cmd.Env = append(cmd.Env,
 		// Modern OpenCode prefers OPENCODE_PASSWORD over its legacy name.
 		"OPENCODE_PASSWORD="+password,
@@ -399,6 +407,7 @@ func (m *Manager) start() error {
 
 	m.mu.Lock()
 	m.toolNames = nil
+	m.recentExits = [64]string{}
 	m.commands.Disconnect(true)
 	m.cmd, m.exited, m.address, m.password, m.startedAt = cmd, exited, addr.String(), password, time.Now()
 	m.mu.Unlock()

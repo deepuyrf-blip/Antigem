@@ -57,6 +57,165 @@ class MessageQueueManagerTest {
     }
     private fun TestScope.tick(ms: Long = 1000) { advanceTimeBy(ms); runCurrent() }
 
+    private fun offline(mode: ReconnectMode = ReconnectMode.NOTIFY) = PendingMessage(
+        "explain", emptyList(), offline = OfflineDestination(
+            owner = "hostA", host = "Phone", project = "file:///app", model = "test",
+            permission = "ask", mode = mode, savedAt = 123, title = "Draft"
+        )
+    )
+
+    @Test fun notifyDoesNotSendOnReconnectOrWhenChatAutoModeChanges() = runTest {
+        target = target.copy(available = false, busy = false)
+        val m = manager()
+        val item = offline()
+        assertTrue(m.saveOffline(a, item))
+        assertEquals(item, saves.single().items.single())
+        target = target.copy(available = true)
+        m.mode(a, true)
+        tick(5000)
+        assertTrue(sent.isEmpty())
+        m.send(a, item.id)
+        runCurrent()
+        assertEquals(item, sent.single().message)
+        sent.single().accepted()
+        runCurrent()
+        assertTrue(m.offlineQueues.value.isEmpty())
+    }
+
+    @Test fun offlineAutoRequiresOriginalSelectedTargetAndRecordsReservationFirst() = runTest {
+        target = target.copy(available = false, busy = false)
+        val m = manager()
+        val item = offline(ReconnectMode.AUTO)
+        assertTrue(m.saveOffline(a, item))
+        target = QueueTarget(b, busy = false, available = true)
+        m.refresh()
+        tick(3000)
+        assertTrue(sent.isEmpty())
+        target = target.copy(key = a)
+        m.refresh()
+        tick()
+        assertEquals(item.id, saves.single().sending)
+        assertEquals(item.id, sent.single().message.id)
+        m.refresh()
+        tick(3000)
+        assertEquals(1, sent.size)
+        sent.single().rejected()
+        runCurrent()
+        assertEquals(QueuePause.UNCONFIRMED, m.view.value?.queue?.paused)
+        tick(3000)
+        assertEquals(1, sent.size)
+    }
+
+    @Test fun offlineStorageFailureLeavesNothingEligibleToSend() = runTest {
+        val m = manager()
+        fail = true
+        assertFalse(m.saveOffline(a, offline(ReconnectMode.AUTO)))
+        target = target.copy(busy = false)
+        m.refresh()
+        tick()
+        assertTrue(sent.isEmpty())
+        assertTrue(m.offlineQueues.value.isEmpty())
+    }
+
+    @Test fun recoveryPreservesMediaAndRequiresManualSendOnTheSameHost() = runTest {
+        val item = offline(ReconnectMode.AUTO).copy(
+            attachments = listOf(ChatAttachment(name = "image", path = "", isImage = true)),
+            media = mapOf(0 to 24)
+        )
+        saves = listOf(ChatQueue(a, listOf(item)))
+        val restored = manager()
+        val newKey = a.copy(chat = "another")
+        target = QueueTarget(newKey, busy = false, available = true)
+        val dest = checkNotNull(item.offline)
+        assertFalse(restored.recoverOffline(a, item.id, newKey, dest.copy(owner = "hostB")))
+        assertFalse(restored.recoverOffline(a, item.id, newKey, dest.copy(project = "file:///other")))
+        assertTrue(restored.recoverOffline(a, item.id, newKey, dest))
+        tick(3000)
+        assertTrue(sent.isEmpty())
+        val moved = saves.single().items.single()
+        assertEquals(newKey, saves.single().key)
+        assertEquals(item.id, moved.id)
+        assertEquals(item.media, moved.media)
+        assertEquals(ReconnectMode.MANUAL, moved.offline?.mode)
+    }
+
+    @Test fun agyArrowSteersExactlyOneRowWithoutEnablingCodexComposerSteering() = runTest {
+        settings = settings.copy(steerCodex = true)
+        target = target.copy(turn = turn, canSendNow = true, canSteer = true)
+        val m = manager()
+        m.add("first")
+        val image = ChatAttachment(name = "photo", path = "photo.png", isImage = true)
+        assertEquals(QueueDecision.QUEUED, m.enqueueIfNeeded("selected", listOf(image)))
+        tick()
+        assertFalse(m.canSteerFromComposer.value)
+        assertTrue(sent.isEmpty())
+        val view = m.view.value!!
+        val (first, selected) = view.queue.items
+        assertEquals(turn, view.steerTurn)
+        repeat(2) { m.send(a, selected.id, steerTurn = view.steerTurn) }
+        runCurrent()
+        assertEquals(QueueBlock.SENDING, m.view.value!!.blockedBy)
+        assertEquals(turn, sent.single().steerTurn)
+        assertEquals(selected, sent.single().message)
+        assertTrue(interrupts.isEmpty())
+        sent.single().accepted()
+        tick()
+        assertEquals(listOf(first), m.view.value!!.queue.items)
+        assertEquals(1, sent.size)
+    }
+
+    @Test fun agySteerCannotFollowAChangedReplyOrConnectionDuringMediaRead() = runTest {
+        readMs = 50
+        val original = target.copy(turn = turn, canSendNow = true, canSteer = true)
+        target = original
+        val m = manager()
+        m.add("keep this")
+        val row = m.view.value!!.queue.items.single()
+        for (other in listOf(
+            original.copy(turn = turn.copy(id = "replacement")),
+            original.copy(key = a.copy(server = "other")),
+            original.copy(key = a.copy(chat = "other")),
+            original.copy(canSteer = false, canSendNow = false, blockedBy = QueueBlock.APPROVAL)
+        )) {
+            m.send(a, row.id, steerTurn = turn)
+            runCurrent()
+            target = other
+            tick(50)
+            target = original
+            m.refresh()
+            assertEquals(row, m.view.value!!.queue.items.single())
+            assertNull(m.view.value!!.queue.sending)
+        }
+        assertTrue(sent.isEmpty())
+        assertTrue(interrupts.isEmpty())
+    }
+
+    @Test fun blockedArrowCanExplainRecoveryWithoutGrantingDelivery() = runTest {
+        val m = manager()
+        m.add("waiting")
+        val row = m.view.value!!.queue.items.single()
+        assertEquals(QueueBlock.NO_TURN, m.view.value!!.blockedBy)
+        target = target.copy(available = false, blockedBy = QueueBlock.READ_FAILED)
+        m.refresh()
+        assertEquals(QueueBlock.READ_FAILED, m.view.value!!.blockedBy)
+        m.send(a, row.id)
+        m.editing(row.id) // the explanation stays open while the chat recovers
+        target = target.copy(available = true, turn = turn, blockedBy = QueueBlock.APPROVAL)
+        m.refresh()
+        assertEquals(QueueBlock.APPROVAL, m.view.value!!.blockedBy)
+        target = target.copy(blockedBy = null, turn = null)
+        m.finish()
+        tick(5000)
+        assertNull(m.view.value!!.blockedBy)
+        assertFalse(m.view.value!!.canSendNow)
+        assertTrue(sent.isEmpty())
+        assertTrue(interrupts.isEmpty())
+        m.editing(null)
+        tick()
+        assertEquals(row, sent.single().message)
+        sent.single().accepted()
+    }
+
     @Test fun codexArrowSteersOnlyTheSelectedRow() = runTest {
         target = QueueTarget(codex, busy = true, available = true, canSendNow = true, turn = turn, canSteer = true)
         val m = manager()

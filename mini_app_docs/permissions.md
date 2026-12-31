@@ -164,7 +164,7 @@ Because each storage folder is a separate permission, adding a folder only asks 
 
 ## App info
 
-Long-press an app in Mini Apps (or, for a development app, use the developer bubble → **App info & permissions**). The **Permissions** section has one switch per permission, with the same titles and details as the prompts; required ones are marked **Required**. An app without permissions shows "This app asks for no permissions. It can only use its own storage."
+Long-press an app in Mini Apps (or, for a development app, use the optional floating `</>` button → **App info & permissions**). The **Permissions** section has one switch per permission, with the same titles and details as the prompts; required ones are marked **Required**. An app without permissions shows "This app asks for no permissions. It can only use its own storage."
 
 - Turning on broad file access asks for the typed confirmation.
 - **Folders you picked** lists picked folders with **Remove**.
@@ -190,3 +190,7 @@ Whatever is granted, a mini app can never reach:
 - **Anything outside the home folder and shared storage:** AntiGem's private files, system folders, other storage volumes.
 - **AntiGem's own local ports** (bridge, hub, phone-tools server), even with `localhost`.
 - **Other origins from the WebView itself:** pages can't navigate away or open windows; links open outside.
+
+### Chat
+
+The independent manifest permissions `chat.draft` and `chat.ask` are restricted to visible, user-initiated actions. Draft creation does not authorize replies. Each question requires approval, and each answer requires a second decision before any text reaches JavaScript. Leaving the page stops an outstanding question. See [chat access](api-reference.md#chat-access-from-a-visible-mini-app).

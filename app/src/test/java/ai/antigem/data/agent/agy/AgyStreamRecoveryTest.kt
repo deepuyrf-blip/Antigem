@@ -2,6 +2,10 @@ package ai.antigem.data.agent.agy
 
 import ai.antigem.data.remote.services.AgyRpcError
 import com.squareup.wire.GrpcStatus
+import exa.language_server_pb.ExecutorMetadatasUpdate
+import exa.language_server_pb.Slice
+import exa.language_server_pb.StepsUpdate
+import exa.language_server_pb.TrajectoryUpdate
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
@@ -11,6 +15,39 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgyStreamRecoveryTest {
+    @Test fun liveSubscriptionFollowsNewStepsWithoutFetchingTheOlderPrefix() {
+        for (count in listOf(0, 120, 160, 161, 500, 50_000)) {
+            val page = AgyHistoryRequest(count, 120, 100)
+            val bounds = page.steps
+            val live = page.livePage("chat", "reader")
+            assertEquals("chat", live.conversation_id)
+            assertEquals("reader", live.subscriber_id)
+            assertEquals(Slice(bounds.start_index, 0), live.step_page_bounds)
+            assertEquals(Slice(84, 0), live.executor_metadatas_page_bounds)
+            assertEquals(Slice(0, 1), live.generator_metadatas_page_bounds)
+            assertEquals(bounds, page.steps)
+            val end = bounds.end_index_exclusive
+            fun clipped(total: Int, slice: Slice?) = page.clipped(TrajectoryUpdate(
+                steps_update = StepsUpdate(total_length = total, page_bounds = slice)))
+            assertFalse(clipped(end, bounds))
+            // The live hub emits an empty delta with the real total at the first excluded step.
+            assertTrue(clipped(end + 1, bounds))
+            assertFalse(clipped(end + 100, live.step_page_bounds))
+            assertTrue(page.clipped(TrajectoryUpdate(executor_metadatas_update =
+                ExecutorMetadatasUpdate(total_length = 117, page_bounds = page.executors))))
+        }
+    }
+
+    @Test fun correctedAndLegacyReadsKeepTheirOwnBounds() {
+        val page = AgyHistoryRequest(0, 120, 0)
+        assertTrue(page.adjust(500, 159, 0, -1))
+        assertTrue(page.omitMetadataBounds())
+        val live = page.livePage("chat", "second")
+        assertEquals(Slice(380, 0), live.step_page_bounds)
+        assertNull(live.executor_metadatas_page_bounds)
+        assertNull(live.generator_metadatas_page_bounds)
+    }
+
     @Test fun resumeAfterSilenceRequestsOneSnapshotEvenIfBothStreamsLookActive() {
         val guard = AgyResumeGuard()
         assertFalse(guard.resumed(1_000))
@@ -30,6 +67,40 @@ class AgyStreamRecoveryTest {
         guard.hidden(66_000)
         guard.progressed(70_000)
         assertTrue(guard.resumed(126_000))
+    }
+
+    @Test fun foregroundChecksDoNotImplyAConnectionFailure() {
+        for (away in listOf(3_000L, 14_000L, 15_000L, 120_000L)) {
+            for (recentFrame in listOf(false, true)) {
+                val guard = AgyResumeGuard()
+                val recovery = AgyReadRecovery()
+                guard.hidden(1_000)
+                if (recentFrame) guard.progressed(1_000 + away - 100)
+                if (guard.resumed(1_000 + away)) assertTrue(recovery.beginRefresh())
+                assertEquals(away, guard.lastAbsenceMs)
+                assertFalse(guard.resumed(1_001 + away))
+                assertEquals(away >= 15_000 && !recentFrame, recovery.refreshingRead.value)
+                assertFalse(recovery.isReconnecting.value)
+                if (recovery.refreshingRead.value) assertFalse(recovery.beginRefresh())
+                recovery.finish()
+                assertFalse(recovery.refreshingRead.value)
+                assertFalse(recovery.isReconnecting.value)
+            }
+        }
+    }
+
+    @Test fun lostReadEscalatesASilentRefreshAndCannotBeHiddenByAnotherResume() {
+        val recovery = AgyReadRecovery()
+        assertTrue(recovery.beginRefresh())
+        recovery.retry()
+        assertTrue(recovery.isReconnecting.value)
+        assertFalse(recovery.refreshingRead.value)
+        assertFalse(recovery.beginRefresh())
+        recovery.finish()
+        assertFalse(recovery.isReconnecting.value)
+        assertTrue(recovery.beginRefresh())
+        recovery.finish()
+        assertFalse(recovery.refreshingRead.value)
     }
 
     @Test fun disconnectsBackOffAndStayCapped() {
@@ -73,6 +144,16 @@ class AgyStreamRecoveryTest {
         assertFalse(AgyHistoryRequest(0, 120, 0).adjust(0, -1, 0, -1))
     }
 
+    @Test fun cloudChecksAreBoundedAndRequireWorkOrAPendingSend() {
+        val watch = AgyStreamWatchdog()
+        assertFalse(watch.shouldCheckCloud(60_000L, 60_000L, running = false, pending = false))
+        assertFalse(watch.shouldCheckCloud(61_000L, 9_000L, running = false, pending = true))
+        assertTrue(watch.shouldCheckCloud(62_000L, 10_000L, running = false, pending = true))
+        assertFalse(watch.shouldCheckCloud(63_000L, 11_000L, running = false, pending = true))
+        assertFalse(watch.shouldCheckCloud(92_000L, 1_000L, running = true, pending = false))
+        assertTrue(watch.shouldCheckCloud(122_000L, 31_000L, running = true, pending = false))
+    }
+
     @Test fun quietBuildAndIdleChatDoNotCauseReads() {
         for (running in listOf(true, false)) {
             val watch = AgyStreamWatchdog()
@@ -102,5 +183,47 @@ class AgyStreamRecoveryTest {
                 assertTrue(checkAt(85_000, steps = count + 2))
             }
         }
+    }
+
+    @Test fun cloudHistoryCanWakeEmptyOrGrowAgainAfterCorrectingTheBounds() {
+        val page = AgyHistoryRequest(500, 120, 0, cloud = true)
+        val empty = runCatching { page.adjust(0, -1, 0, -1) }.exceptionOrNull()
+        assertTrue(empty is IncompleteCloudHistory)
+        assertEquals(1_000L, liveReadRetryDelay(empty as Exception, 0))
+        assertFalse(page.corrected)
+        assertFalse(page.adjust(500, 499, 0, -1))
+        assertTrue(page.adjust(800, 539, 0, -1))
+        assertTrue(page.adjust(900, 839, 0, -1))
+        val growing = runCatching { page.adjust(990, 839, 0, -1) }.exceptionOrNull()
+        assertTrue(growing is IncompleteCloudHistory)
+        assertEquals(8_000L, liveReadRetryDelay(growing as Exception, 3))
+        assertFalse(AgyHistoryRequest(990, 120, 0, cloud = true).adjust(990, 989, 0, -1))
+    }
+
+    @Test fun oneColdProbeCannotTearDownAHealthyReaderOrCauseARefreshLoop() {
+        val dog = AgyStreamWatchdog()
+        fun check(count: Int, running: Boolean?) = dog.confirmCloudMismatch(42, true, count, running)
+        assertFalse(check(0, false))
+        assertFalse(check(42, false))
+        assertFalse(check(42, true))
+        assertFalse(check(43, true))
+        assertFalse(check(0, null))
+        assertFalse(check(43, true))
+        assertTrue(check(44, true))
+        repeat(5) { assertFalse(check(44, true)) }
+        assertFalse(check(42, true))
+        assertFalse(check(42, false))
+        assertTrue(check(42, false))
+    }
+
+    @Test fun newLiveFramesInvalidateEarlierColdProbeEvidence() {
+        val watch = AgyStreamWatchdog()
+        assertTrue(watch.shouldCheckCloud(35_000, 35_000, running = true, pending = false))
+        assertFalse(watch.confirmCloudMismatch(12, true, 12, false))
+        // New live content came at 40 seconds, after the first disagreement.
+        assertTrue(watch.shouldCheckCloud(72_000, 32_000, running = true, pending = false))
+        assertFalse(watch.confirmCloudMismatch(13, true, 13, false))
+        assertTrue(watch.shouldCheckCloud(104_000, 64_000, running = true, pending = false))
+        assertTrue(watch.confirmCloudMismatch(13, true, 13, false))
     }
 }

@@ -94,11 +94,8 @@ internal fun SettingsScaffold(
     val glassEnabled = ModernUi.effects && ModernUi.effectsAvailable(LocalView.current)
     val available = active && glassEnabled
     val surface = MaterialTheme.colorScheme.surface
-    // The pill and header share the active Settings page, never a pane behind it.
-    val navigation = LocalNavigationGlass.current
     val page = when {
         !available -> null
-        navigation != null && navigation.mode == null -> navigation.page
         underBar || menu != null || overlays.sheets > 0 -> rememberPane(surface)
         else -> null
     }
@@ -114,13 +111,14 @@ internal fun SettingsScaffold(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize().then(manual).pageInput(active)
             .onSizeChanged { overlays.windowSize = it }.onPreviewKeyEvent(overlays::onKey)) {
-            val wide = maxWidth >= 600.dp
+            // On a short phone in landscape the expanded title can leave less than one usable row.
+            val compactHeader = maxWidth >= 600.dp || maxHeight < 420.dp
             BackBranch(active && menu == null) {
                 Scaffold(
                     modifier = Modifier.fillMaxSize().pageInput(interactive).imePadding(),
                     containerColor = surface,
                     topBar = {
-                        SettingsHeader(title, wide, behavior, scrolled, glassEnabled, page.takeIf { underBar },
+                        SettingsHeader(title, compactHeader, behavior, scrolled, glassEnabled, page.takeIf { underBar },
                             back, close, search, searchFocus)
                     }
                 ) { inner ->

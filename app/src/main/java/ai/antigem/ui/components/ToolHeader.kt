@@ -90,6 +90,7 @@ internal fun ToolMenuLayer(
     CompositionLocalProvider(LocalChatOverlays provides menus) {
         Box(modifier.fillMaxSize().onSizeChanged { menus.windowSize = it }.onPreviewKeyEvent(menus::onKey)) {
             content(Modifier.fillMaxSize().capturePage(scene).hiddenWhileOffscreen(menus.menu == null))
+            CoverBottomBar(visible && (menus.menu != null || menus.sheets > 0 || menus.dismissSlash != null))
             if (visible) ChatMenuHost(menus, scene)
         }
     }
@@ -194,7 +195,7 @@ internal fun ToolHeader(
         }
     }
     // Only a header drawn over scrolling content needs the overhanging band.
-    if (overContent) ChatHeaderBand(body) else body(null)
+    if (overContent) ChatHeaderBand(content = body) else body(null)
 }
 
 @Composable
