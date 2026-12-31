@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"gemini-server/pkg/config"
 )
 
 // Codex account switching.
@@ -212,7 +214,7 @@ func (h *Handler) CodexAccountsHandler(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := writeFileAtomic(filepath.Join(h.codexAccountsDir(), id+".json"), raw); err != nil {
+		if err := config.WritePrivateFile(filepath.Join(h.codexAccountsDir(), id+".json"), raw); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
@@ -228,7 +230,7 @@ func (h *Handler) CodexAccountsHandler(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "No saved account " + id})
 			return
 		}
-		if err := writeFileAtomic(live, raw); err != nil {
+		if err := config.WritePrivateFile(live, raw); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
